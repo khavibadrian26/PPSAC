@@ -1,0 +1,6 @@
+{
+  "name": "Yayasan Pemuda Santri",
+  "description": "Platform terpadu layanan warga, tata kelola 8 program gampong, dan panel pengelola Yayasan Pemuda Santri Aceh Barat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
