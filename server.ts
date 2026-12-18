@@ -162,6 +162,15 @@ function publicSession({ id: _id, ...session }: PortalToken): PortalSession {
 
 async function accountDirectory(): Promise<Map<string, StoredAccount>> {
   const accounts = loadAccounts();
+  if (DEMO_MODE && accounts.size === 0) {
+    const demoPasscode = process.env.DEMO_PASSCODE?.trim() || process.env.ADMIN_PASSCODE?.trim();
+    if (demoPasscode) {
+      const demoHash = await hashPassword(demoPasscode);
+      accounts.set('admin', { username: 'admin', role: 'admin_induk', ...demoHash });
+      accounts.set('gampong', { username: 'gampong', role: 'keuchik', gampongId: 'gmp-1', ...demoHash });
+      accounts.set('mitra-hukum', { username: 'mitra-hukum', role: 'mitra_advokat', advokatId: 'adv-1', ...demoHash });
+    }
+  }
   if (!DEMO_MODE && !accounts.has('admin')) {
     const legacyPasscode = process.env.ADMIN_PASSCODE?.trim();
     const legacyHash = legacyPasscode ? await hashPassword(legacyPasscode) : loadAdminAuth();
@@ -421,10 +430,22 @@ const aiClient = !DEMO_MODE && process.env.GEMINI_API_KEY
     })
   : null;
 
-async function startServer() {
+let appPromise: Promise<express.Express> | null = null;
+
+export function createApp(): Promise<express.Express> {
+  if (appPromise) return appPromise;
+  appPromise = buildApp().catch((error) => {
+    appPromise = null;
+    throw error;
+  });
+  return appPromise;
+}
+
+async function buildApp(): Promise<express.Express> {
   const app = express();
   app.disable('x-powered-by');
-  if (process.env.PPSAC_TRUST_PROXY === 'loopback') app.set('trust proxy', 'loopback');
+  if (process.env.VERCEL) app.set('trust proxy', 1);
+  else if (process.env.PPSAC_TRUST_PROXY === 'loopback') app.set('trust proxy', 'loopback');
   app.use(express.json({ limit: '5mb' }));
 
   // Baseline security headers (iframe-compatible)
@@ -1629,29 +1650,38 @@ Aturan penulisan:
   };
   app.use('/api', apiErrorHandler);
 
-  if (process.env.NODE_ENV === 'production' || process.argv.includes('--production')) {
-    const distPath = path.resolve(__dirname, process.env.PPSAC_DIST_DIR || 'dist');
-    app.use(
-      '/fonts',
-      express.static(path.join(distPath, 'fonts'), { maxAge: '1y', immutable: true })
-    );
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
-  } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
+  if (!process.env.VERCEL) {
+    if (process.env.NODE_ENV === 'production' || process.argv.includes('--production')) {
+      const distPath = path.resolve(__dirname, process.env.PPSAC_DIST_DIR || 'dist');
+      app.use(
+        '/fonts',
+        express.static(path.join(distPath, 'fonts'), { maxAge: '1y', immutable: true })
+      );
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    } else {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    }
   }
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp();
   const PORT = Number(process.env.PORT) || 5000;
   app.listen(PORT, process.env.HOST || '0.0.0.0', () => {
     console.log(`Yayasan Pemuda Santri server listening on http://localhost:${PORT}`);
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}

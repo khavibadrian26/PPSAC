@@ -7,7 +7,10 @@ import type { PortalIdentity, PortalRole } from './src/types.ts';
 import { isGampongRole } from './src/types.ts';
 
 export const DEMO_MODE = process.env.PPSAC_DEMO === 'true' || Boolean(process.env.DEMO_PASSCODE?.trim());
-export const DATA_DIR = path.resolve(import.meta.dirname, process.env.PPSAC_DATA_DIR || (DEMO_MODE ? '.data/demo' : '.data'));
+const DEFAULT_DATA_DIR = process.env.VERCEL
+  ? path.join('/tmp', DEMO_MODE ? 'ppsac-demo' : 'ppsac-data')
+  : (DEMO_MODE ? '.data/demo' : '.data');
+export const DATA_DIR = path.resolve(import.meta.dirname, process.env.PPSAC_DATA_DIR || DEFAULT_DATA_DIR);
 export const ACCOUNTS_FILE = path.resolve(import.meta.dirname, process.env.PPSAC_ACCOUNTS_FILE || path.join(DATA_DIR, 'accounts.json'));
 
 export const ACCOUNT_ROLES: readonly PortalRole[] = ['admin_induk', 'admin_program', 'keuchik', 'operator', 'mitra_advokat'];
