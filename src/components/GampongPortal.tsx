@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -18,10 +18,11 @@ import {
 import { IMAGE_PATHS } from '../data/seedData.ts';
 import type {
   BeritaJenis,
+  Gampong,
+  GampongRole,
   LegalCase,
   LegalCategory,
   PlatformState,
-  UserRole,
 } from '../types.ts';
 import {
   calculateProfileCompleteness,
@@ -31,10 +32,9 @@ import {
 
 interface GampongPortalProps {
   state: PlatformState;
-  gampongId: string;
-  role: UserRole;
+  gampong: Gampong;
+  role: GampongRole;
   onStateUpdated: (next: PlatformState) => void;
-  onSwitchGampong: (id: string) => void;
   onViewPublicGampong: (slug: string) => void;
 }
 
@@ -79,17 +79,11 @@ const SOP_BY_CATEGORY: Record<LegalCategory, string[]> = {
 
 export function GampongPortal({
   state,
-  gampongId,
+  gampong,
   role,
   onStateUpdated,
-  onSwitchGampong,
   onViewPublicGampong,
 }: GampongPortalProps) {
-  const gampong = useMemo(
-    () => state.gampongs.find((g) => g.id === gampongId) || state.gampongs[0],
-    [state.gampongs, gampongId]
-  );
-
   const [tab, setTab] = useState<GampongTab>('dasbor');
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -120,6 +114,7 @@ export function GampongPortal({
   const [calTanggal, setCalTanggal] = useState('2026-12-26');
   const [calJudul, setCalJudul] = useState('');
   const [calLokasi, setCalLokasi] = useState(gampong.nama);
+  const [calPublik, setCalPublik] = useState(false);
   const [calCheck, setCalCheck] = useState<{
     conflicts: { tanggal: string; judul: string; kategori: string }[];
     suggestions: string[];
@@ -154,7 +149,9 @@ export function GampongPortal({
   const [sopChecks, setSopChecks] = useState<boolean[]>([false, false, false]);
   const [scopedGampongCases, setScopedGampongCases] = useState<LegalCase[] | null>(null);
 
+  const isKeuchik = role === 'keuchik';
   useEffect(() => {
+    if (!isKeuchik) return;
     let active = true;
     fetch(`/api/gampong/${gampong.id}/legal-cases`)
       .then((res) => (res.ok ? res.json() : null))
@@ -167,25 +164,29 @@ export function GampongPortal({
     return () => {
       active = false;
     };
-  }, [gampong.id, state.legalCases.length]);
+  }, [gampong.id, isKeuchik, state.legalCases.length]);
 
   const completeness = calculateProfileCompleteness(gampong);
-  const isKeuchik = role === 'keuchik';
   const isLocked = gampong.siagaHukumSub === 'Belum aktif' || gampong.siagaHukumSub === 'Terkunci';
   const gampongCases = scopedGampongCases || state.legalCases.filter((c) => c.gampongId === gampong.id);
   const sopList = SOP_BY_CATEGORY[legalKategori];
+  const agenda = state.calendarEvents.filter((event) => event.kategori === 'Acara Gampong' && event.gampongId === gampong.id);
+  const pendingNews = state.news.filter((item) => item.gampongId === gampong.id && item.status === 'Menunggu Pemeriksaan').length;
 
   const menuItems: { id: GampongTab; label: string; icon: typeof Building2; lockedBadge?: boolean }[] = [
-    { id: 'dasbor', label: 'Dasbor Gampong', icon: Building2 },
-    { id: 'profil', label: 'Profil & Infografis', icon: FileText },
-    { id: 'berita', label: 'Tulis Berita AI', icon: Newspaper },
+    { id: 'dasbor', label: isKeuchik ? 'Dasbor Keuchik' : 'Dasbor Operator', icon: Building2 },
+    ...(isKeuchik ? [
+      { id: 'program_plan' as const, label: 'Penyusunan Program', icon: ClipboardList },
+      { id: 'siaga_hukum' as const, label: 'Siaga Hukum', icon: Scale, lockedBadge: isLocked },
+      { id: 'langganan' as const, label: 'Langganan & Tagihan', icon: CreditCard },
+      { id: 'pengguna' as const, label: 'Pengguna Gampong', icon: Users },
+    ] : [
+      { id: 'profil' as const, label: 'Profil & Infografis', icon: FileText },
+      { id: 'berita' as const, label: 'Tulis Berita AI', icon: Newspaper },
+      { id: 'humanis' as const, label: 'Program Humanis', icon: HeartHandshake },
+      { id: 'bumg' as const, label: 'Pendampingan BUMG', icon: Store },
+    ]),
     { id: 'kalender', label: 'Kalender Gampong', icon: Calendar },
-    { id: 'program_plan', label: 'Penyusunan Program', icon: ClipboardList },
-    { id: 'humanis', label: 'Program Humanis', icon: HeartHandshake },
-    { id: 'bumg', label: 'Pendampingan BUMG', icon: Store },
-    { id: 'siaga_hukum', label: 'Siaga Hukum', icon: Scale, lockedBadge: isLocked },
-    { id: 'langganan', label: 'Langganan & Tagihan', icon: CreditCard },
-    { id: 'pengguna', label: 'Pengguna Gampong', icon: Users },
   ];
 
   async function saveProfil(e: React.FormEvent) {
@@ -224,8 +225,7 @@ export function GampongPortal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          gampongNama: gampong.nama,
-          kecamatan: gampong.kecamatan,
+          gampongId: gampong.id,
           jenis: jenisBerita,
           apa,
           kapan,
@@ -241,8 +241,15 @@ export function GampongPortal({
         setJudulBerita(data.judul);
         setRingkasanBerita(data.ringkasan);
         setIsiBerita(data.isi);
-        setNotice({ type: 'ok', text: 'Draf berita selesai disusun oleh AI. Silakan periksa sebelum dikirim.' });
+        setNotice({
+          type: 'ok',
+          text: data.source === 'template'
+            ? 'Draf dari templat siap. Periksa dan sunting draf sebelum dikirim.'
+            : 'Draf berita selesai disusun oleh AI. Silakan periksa sebelum dikirim.',
+        });
       }
+    } catch {
+      setNotice({ type: 'err', text: 'Gagal menyusun draf. Periksa koneksi dan coba lagi.' });
     } finally {
       setAiLoading(false);
     }
@@ -292,14 +299,22 @@ export function GampongPortal({
     }
   }
 
-  async function checkCalendar(dateStr: string) {
-    const res = await fetch('/api/calendar/check', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tanggal: dateStr, gampongId: gampong.id }),
-    });
-    const data = await res.json();
-    setCalCheck(data);
+  async function checkCalendar(dateStr: string, forPlan = false) {
+    const setResult = forPlan ? setPlanCalResult : setCalCheck;
+    setResult(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/calendar/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tanggal: dateStr, gampongId: gampong.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Pemeriksaan tanggal gagal.');
+      setResult(data);
+    } catch (error) {
+      setNotice({ type: 'err', text: error instanceof Error ? error.message : 'Pemeriksaan tanggal gagal.' });
+    }
   }
 
   async function submitCalendarEvent(e: React.FormEvent) {
@@ -315,15 +330,20 @@ export function GampongPortal({
           kategori: 'Acara Gampong',
           gampongId: gampong.id,
           lokasi: calLokasi,
-          catatan: 'Dijadwalkan melalui Portal Gampong.',
+          publik: calPublik,
         }),
       });
       const data = await res.json();
       if (res.ok) {
         onStateUpdated(data);
         setCalJudul('');
-        setNotice({ type: 'ok', text: 'Agenda gampong ditambahkan ke Kalender Bersama.' });
+        setCalPublik(false);
+        setNotice({ type: 'ok', text: 'Agenda disimpan di kalender gampong ini.' });
+      } else {
+        setNotice({ type: 'err', text: data.error || 'Agenda gagal disimpan.' });
       }
+    } catch {
+      setNotice({ type: 'err', text: 'Gagal menyimpan agenda. Periksa koneksi dan coba lagi.' });
     } finally {
       setBusy(false);
     }
@@ -427,6 +447,30 @@ export function GampongPortal({
     }
   }
 
+  async function createHumanis(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = Object.fromEntries(new FormData(form));
+    setNotice(null);
+    setBusy(true);
+    try {
+      const res = await fetch('/api/humanis', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...fields, penyelenggara: gampong.nama, gampongId: gampong.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Kegiatan gagal dibuka.');
+      onStateUpdated(data);
+      form.reset();
+      setNotice({ type: 'ok', text: 'Kegiatan dibuka. Warga dapat mendaftar melalui Program Humanis.' });
+    } catch (error) {
+      setNotice({ type: 'err', text: error instanceof Error ? error.message : 'Kegiatan gagal dibuka.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleAddBumgProduct(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -460,18 +504,18 @@ export function GampongPortal({
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       {/* Red Grace Period Banner (Section 4.B) */}
-      {gampong.siagaHukumSub === 'Masa tenggang' && (
+      {isKeuchik && gampong.siagaHukumSub === 'Masa tenggang' && (
         <div className="mb-6 p-4 rounded-xl bg-red-700 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-            <div className="text-xs sm:text-sm">
-              <span className="font-semibold">Masa Tenggang 7 Hari Siaga Hukum:</span> Langganan {gampong.nama} telah melewati tanggal jatuh tempo ({formatTanggalId(gampong.subExpiresAt)}). Segera perpanjang agar pengajuan kasus baru tidak terkunci.
+            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" strokeWidth={1.75} />
+            <div className="text-sm leading-relaxed">
+              <span className="font-medium">Masa Tenggang 7 Hari Siaga Hukum:</span> Langganan {gampong.nama} telah melewati tanggal jatuh tempo ({formatTanggalId(gampong.subExpiresAt)}). Segera perpanjang agar pengajuan kasus baru tidak terkunci.
             </div>
           </div>
           <button
             type="button"
             onClick={() => setTab('langganan')}
-            className="px-3.5 py-2 text-xs font-semibold bg-white text-red-800 rounded-lg hover:bg-red-50 shrink-0 cursor-pointer"
+            className="px-4 py-2 text-sm font-medium bg-white text-red-800 rounded-lg hover:bg-red-50 transition-colors shrink-0 cursor-pointer"
           >
             Perpanjang Sekarang
           </button>
@@ -482,25 +526,14 @@ export function GampongPortal({
         {/* Sidebar */}
         <aside className="lg:col-span-3 bg-white border border-stone-200 rounded-xl p-4 space-y-4">
           <div className="pb-3 border-b border-stone-200 space-y-2">
-            <div className="text-[11px] uppercase tracking-wider text-stone-500">
+            <div className="type-label text-stone-600">
               Portal Gampong · {isKeuchik ? 'Keuchik' : 'Operator Gampong'}
             </div>
-            <select
-              value={gampong.id}
-              onChange={(e) => onSwitchGampong(e.target.value)}
-              aria-label="Pilih Gampong Aktif"
-              className="w-full px-2.5 py-1.5 text-xs font-semibold bg-[#FAF8F4] border border-stone-300 rounded-lg text-stone-900"
-            >
-              {state.gampongs.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.nama}
-                </option>
-              ))}
-            </select>
+            <div className="text-sm font-medium text-stone-900">{gampong.nama}</div>
             <button
               type="button"
               onClick={() => onViewPublicGampong(gampong.slug)}
-              className="text-xs font-medium text-[#14532D] hover:underline cursor-pointer"
+              className="text-sm font-medium text-[#14532D] hover:underline cursor-pointer text-left"
             >
               Lihat /gampong/{gampong.slug} →
             </button>
@@ -518,17 +551,17 @@ export function GampongPortal({
                     setTab(m.id);
                     setNotice(null);
                   }}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
                     active
                       ? 'bg-[#14532D] text-white'
                       : 'text-stone-700 hover:bg-stone-100'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 truncate">
-                    <Icon className="w-4 h-4 shrink-0" />
+                    <Icon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                     <span className="truncate">{m.label}</span>
                   </span>
-                  {m.lockedBadge && <Lock className="w-3.5 h-3.5 shrink-0 opacity-80" />}
+                  {m.lockedBadge && <Lock className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.75} />}
                 </button>
               );
             })}
@@ -539,7 +572,7 @@ export function GampongPortal({
         <main className="lg:col-span-9 space-y-6">
           {notice && (
             <div
-              className={`p-4 rounded-xl text-xs border ${
+              className={`p-4 rounded-xl text-sm border ${
                 notice.type === 'ok'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
                   : 'bg-red-50 border-red-200 text-red-950'
@@ -555,56 +588,46 @@ export function GampongPortal({
               <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    <div className="text-xs text-stone-500">
-                      Kec. {gampong.kecamatan} · SK: {gampong.skNomor}
+                    <div className="type-caption text-stone-600">
+                      Kec. {gampong.kecamatan} · <span className="technical-text">SK: {gampong.skNomor}</span>
                     </div>
-                    <h1 className="font-display text-2xl sm:text-3xl font-semibold text-stone-900 mt-1">
-                      {gampong.nama}
-                    </h1>
+                    <h1 className="type-page-title text-stone-900 mt-1">{isKeuchik ? 'Dasbor Keuchik' : 'Dasbor Operator'}</h1>
+                    <p className="text-sm text-stone-600 mt-1">{gampong.nama}</p>
                   </div>
-                  <div className="text-right">
-                    <div className="text-xs text-stone-500">Status Verifikasi SK</div>
-                    <div className="text-sm font-semibold text-[#14532D]">{gampong.statusVerifikasi}</div>
+                  <div className="sm:text-right">
+                    <div className="type-caption text-stone-600">Status Verifikasi SK</div>
+                    <div className="text-sm font-medium text-[#14532D] mt-0.5">{gampong.statusVerifikasi}</div>
                   </div>
                 </div>
 
-                {/* Indikator Kelengkapan Profil (Section 3.4) */}
-                <div className="p-4 rounded-xl bg-[#FAF8F4] border border-stone-200 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-semibold text-stone-800">
+                {!isKeuchik && <div className="p-4 rounded-xl bg-[#FAF8F4] border border-stone-200 space-y-2">
+                  <div className="flex items-center justify-between text-sm font-medium text-stone-800">
                     <span>Indikator Kelengkapan Profil Gampong</span>
                     <span className="font-mono tabular-nums">{completeness}%</span>
                   </div>
                   <div className="w-full h-2.5 bg-stone-200 rounded-full overflow-hidden">
                     <div className="h-full bg-[#14532D]" style={{ width: `${completeness}%` }} />
                   </div>
-                  <p className="text-xs text-stone-600">
+                  <p className="type-caption text-stone-600">
                     Lengkapi struktur perangkat, Tuha Peut, data penduduk, dan etalase produk BUMG agar halaman publik /gampong/{gampong.slug} tampil optimal.
                   </p>
-                </div>
+                </div>}
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-                  <div className="p-4 border border-stone-200 rounded-lg">
-                    <div className="text-xs text-stone-500">Status Siaga Hukum</div>
-                    <div className="font-semibold text-stone-900 mt-1">{gampong.siagaHukumSub}</div>
-                  </div>
-                  <div className="p-4 border border-stone-200 rounded-lg">
-                    <div className="text-xs text-stone-500">Berita Lolos Moderasi</div>
-                    <div className="font-mono font-semibold text-stone-900 mt-1">
-                      {gampong.newsApprovedCount}/5 {gampong.newsApprovedCount >= 5 ? '(Terpercaya)' : ''}
-                    </div>
-                  </div>
-                  <div className="p-4 border border-stone-200 rounded-lg">
-                    <div className="text-xs text-stone-500">Kasus Hukum Aktif</div>
-                    <div className="font-mono font-semibold text-stone-900 mt-1">
-                      {gampongCases.filter((c) => c.status !== 'Selesai' && c.status !== 'Ditolak').length}
-                    </div>
-                  </div>
-                  <div className="p-4 border border-stone-200 rounded-lg">
-                    <div className="text-xs text-stone-500">Produk BUMG</div>
-                    <div className="font-mono font-semibold text-stone-900 mt-1">
-                      {gampong.bumg.produk.length} etalase
-                    </div>
-                  </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {(isKeuchik ? [
+                    { tab: 'program_plan' as const, label: 'Rencana Gampong', value: existingPlan ? `Tahap ${existingPlan.tahapAktif} dari 6` : 'Belum ada draf' },
+                    { tab: 'siaga_hukum' as const, label: 'Perkara Aktif', value: gampongCases.filter((item) => item.status !== 'Selesai' && item.status !== 'Ditolak').length },
+                    { tab: 'langganan' as const, label: 'Langganan Siaga Hukum', value: gampong.siagaHukumSub },
+                  ] : [
+                    { tab: 'berita' as const, label: 'Berita Menunggu Moderasi', value: pendingNews },
+                    { tab: 'kalender' as const, label: 'Agenda Gampong', value: agenda.length },
+                    { tab: 'bumg' as const, label: 'Produk di Etalase', value: gampong.bumg.produk.length },
+                  ]).map((item) => (
+                    <button key={item.tab} type="button" onClick={() => setTab(item.tab)} className="rounded-lg border border-stone-200 p-4 text-left hover:border-[#14532D]">
+                      <span className="type-label block text-stone-600">{item.label}</span>
+                      <span className="mt-1.5 block font-medium text-stone-900">{item.value}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
@@ -614,83 +637,83 @@ export function GampongPortal({
           {tab === 'profil' && (
             <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-5">
               <div>
-                <h2 className="font-display text-2xl font-semibold text-stone-900">
+                <h2 className="type-section-title text-stone-900">
                   Profil, Struktur & Infografis Gampong
                 </h2>
-                <p className="text-xs text-stone-600 mt-1">
+                <p className="text-sm text-stone-600 mt-1.5">
                   Perubahan langsung diperbarui ke halaman publik seragam /gampong/{gampong.slug}.
                 </p>
               </div>
-              <form onSubmit={saveProfil} className="space-y-4 text-sm">
+              <form onSubmit={saveProfil} className="space-y-4">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">Penduduk</label>
+                    <label className="block type-label text-stone-700 mb-1">Penduduk</label>
                     <input
                       type="number"
                       value={penduduk}
                       onChange={(e) => setPenduduk(e.target.value)}
-                      className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg font-mono"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">Jumlah KK</label>
+                    <label className="block type-label text-stone-700 mb-1">Jumlah KK</label>
                     <input
                       type="number"
                       value={kk}
                       onChange={(e) => setKk(e.target.value)}
-                      className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg font-mono"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">Dusun</label>
+                    <label className="block type-label text-stone-700 mb-1">Dusun</label>
                     <input
                       type="number"
                       value={dusun}
                       onChange={(e) => setDusun(e.target.value)}
-                      className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg font-mono"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">Luas (Ha)</label>
+                    <label className="block type-label text-stone-700 mb-1">Luas (Ha)</label>
                     <input
                       type="number"
                       value={luasHa}
                       onChange={(e) => setLuasHa(e.target.value)}
-                      className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg font-mono"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Pagu APBG Tahunan</label>
+                  <label className="block type-label text-stone-700 mb-1">Pagu APBG Tahunan</label>
                   <input
                     type="text"
                     value={apbg}
                     onChange={(e) => setApbg(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg font-mono"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Potensi Utama Gampong</label>
+                  <label className="block type-label text-stone-700 mb-1">Potensi Utama Gampong</label>
                   <textarea
                     rows={2}
                     value={potensi}
                     onChange={(e) => setPotensi(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg leading-relaxed"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Masalah / Fokus Tata Kelola</label>
+                  <label className="block type-label text-stone-700 mb-1">Masalah / Fokus Tata Kelola</label>
                   <textarea
                     rows={2}
                     value={masalah}
                     onChange={(e) => setMasalah(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg leading-relaxed"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-5 py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                  className="px-5 py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
                 >
                   Simpan Perubahan Profil
                 </button>
@@ -703,26 +726,26 @@ export function GampongPortal({
             <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-stone-200 pb-4">
                 <div>
-                  <h2 className="font-display text-2xl font-semibold text-stone-900">
+                  <h2 className="type-section-title text-stone-900">
                     Tulis Berita Gampong Berbantuan AI
                   </h2>
-                  <p className="text-xs text-stone-600 mt-1">
+                  <p className="text-sm text-stone-600 mt-1.5">
                     Jawab 5 pertanyaan singkat agar AI menyusun judul (maks. 85 karakter), ringkasan WhatsApp, dan isi berita rapi.
                   </p>
                 </div>
-                <div className="text-xs font-mono text-stone-600">
+                <div className="technical-text text-stone-600 shrink-0">
                   Lolos moderasi: {gampong.newsApprovedCount}/5{' '}
                   {gampong.newsApprovedCount >= 5 ? '(Terbit Langsung)' : '(Perlu Pemeriksaan Admin)'}
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">Jenis Berita</label>
+                  <label className="block type-label text-stone-700 mb-1">Jenis Berita</label>
                   <select
                     value={jenisBerita}
                     onChange={(e) => setJenisBerita(e.target.value as BeritaJenis)}
-                    className="w-full px-3 py-2 bg-[#FAF8F4] border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-[#FAF8F4] border border-stone-300 rounded-lg"
                   >
                     <option value="Musyawarah">Musyawarah</option>
                     <option value="Pembangunan">Pembangunan</option>
@@ -732,13 +755,13 @@ export function GampongPortal({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">
+                  <label className="block type-label text-stone-700 mb-1">
                     Foto Kegiatan (Opsional — pakai sampul bawaan jika kosong)
                   </label>
                   <select
                     value={fotoBerita}
                     onChange={(e) => setFotoBerita(e.target.value)}
-                    className="w-full px-3 py-2 bg-[#FAF8F4] border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-[#FAF8F4] border border-stone-300 rounded-lg"
                   >
                     <option value="">Sampul Bawaan Sesuai Jenis Berita</option>
                     <option value={IMAGE_PATHS.musyawarahGampong}>Foto Musyawarah Meunasah</option>
@@ -750,53 +773,53 @@ export function GampongPortal({
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="block font-medium text-stone-700 mb-1">1. Apa kegiatan yang berlangsung?</label>
+                  <label className="block type-label text-stone-700 mb-1">1. Apa kegiatan yang berlangsung?</label>
                   <input
                     type="text"
                     value={apa}
                     onChange={(e) => setApa(e.target.value)}
                     placeholder="Contoh: Gotong royong pembersihan saluran irigasi sawah dusun barat"
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">2. Kapan dilaksanakan?</label>
+                  <label className="block type-label text-stone-700 mb-1">2. Kapan dilaksanakan?</label>
                   <input
                     type="text"
                     value={kapan}
                     onChange={(e) => setKapan(e.target.value)}
                     placeholder="Contoh: Minggu pagi, 14 Desember 2026"
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">3. Di mana lokasinya?</label>
+                  <label className="block type-label text-stone-700 mb-1">3. Di mana lokasinya?</label>
                   <input
                     type="text"
                     value={diMana}
                     onChange={(e) => setDiMana(e.target.value)}
                     placeholder="Contoh: Dusun Barat, Gampong Suak Ribee"
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">4. Siapa saja yang terlibat?</label>
+                  <label className="block type-label text-stone-700 mb-1">4. Siapa saja yang terlibat?</label>
                   <input
                     type="text"
                     value={siapa}
                     onChange={(e) => setSiapa(e.target.value)}
                     placeholder="Contoh: Keuchik, 40 pemuda gampong, dan kelompok tani"
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">5. Apa hasil atau tindak lanjutnya?</label>
+                  <label className="block type-label text-stone-700 mb-1">5. Apa hasil atau tindak lanjutnya?</label>
                   <input
                     type="text"
                     value={hasil}
                     onChange={(e) => setHasil(e.target.value)}
                     placeholder="Contoh: Saluran sepanjang 600 meter bersih dan air mengalir lancar"
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                   />
                 </div>
               </div>
@@ -806,21 +829,21 @@ export function GampongPortal({
                   type="button"
                   disabled={aiLoading}
                   onClick={handleAiComposeNews}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-stone-900 rounded-lg hover:bg-stone-800 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-stone-900 rounded-lg hover:bg-stone-800 disabled:opacity-50 transition-colors cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4" />
+                  <Sparkles className="w-4 h-4" strokeWidth={1.75} />
                   {aiLoading ? 'Menyusun Draf dengan AI...' : 'Susun Judul & Isi Berita dengan AI'}
                 </button>
-                <span className="text-[11px] text-stone-500">
+                <span className="type-caption text-stone-600">
                   Alternatif: kirim foto & pesan suara via WhatsApp resmi yayasan agar dirapikan admin.
                 </span>
               </div>
 
-              <form onSubmit={handlePublishNews} className="space-y-4 pt-4 border-t border-stone-200 text-xs">
+              <form onSubmit={handlePublishNews} className="space-y-4 pt-4 border-t border-stone-200">
                 <div>
                   <div className="flex justify-between mb-1">
-                    <label className="font-medium text-stone-700">Judul Berita (Maks. 85 karakter)</label>
-                    <span className="font-mono text-stone-500">{judulBerita.length}/85</span>
+                    <label className="type-label text-stone-700">Judul Berita (Maks. 85 karakter)</label>
+                    <span className="technical-text text-stone-600">{judulBerita.length}/85</span>
                   </div>
                   <input
                     type="text"
@@ -828,33 +851,33 @@ export function GampongPortal({
                     maxLength={85}
                     value={judulBerita}
                     onChange={(e) => setJudulBerita(e.target.value)}
-                    placeholder="Judul akan terisi otomatis setelah AI menyusun atau isi manual..."
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg font-medium"
+                    placeholder="Judul akan terisi otomatis setelah AI menyusun atau isi manual"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-medium"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">Ringkasan Otomatis (Untuk Bagikan WhatsApp)</label>
+                  <label className="block type-label text-stone-700 mb-1">Ringkasan Otomatis (Untuk Bagikan WhatsApp)</label>
                   <textarea
                     rows={2}
                     value={ringkasanBerita}
                     onChange={(e) => setRingkasanBerita(e.target.value)}
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg leading-relaxed"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">Isi Berita Lengkap</label>
+                  <label className="block type-label text-stone-700 mb-1">Isi Berita Lengkap</label>
                   <textarea
                     rows={5}
                     required
                     value={isiBerita}
                     onChange={(e) => setIsiBerita(e.target.value)}
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg leading-relaxed"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg leading-relaxed"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-5 py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                  className="px-5 py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
                 >
                   {gampong.newsApprovedCount >= 5 ? 'Terbitkan Berita Langsung' : 'Kirim ke Pemeriksaan Admin'}
                 </button>
@@ -866,18 +889,18 @@ export function GampongPortal({
           {tab === 'kalender' && (
             <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-5">
               <div>
-                <h2 className="font-display text-2xl font-semibold text-stone-900">
-                  Kalender Kegiatan Gampong & Deteksi Bentrok
+                <h2 className="type-section-title text-stone-900">
+                  Kalender {gampong.nama}
                 </h2>
-                <p className="text-xs text-stone-600 mt-1">
-                  Coba pilih tanggal 26 Desember 2026 atau 27 Desember 2026 untuk menguji mesin pencocokan hari besar, momen sensitif, dan agenda gampong lain.
+                <p className="text-sm text-stone-600 mt-1.5">
+                  Catat jadwal kegiatan gampong dan periksa apakah tanggalnya sudah terisi.
                 </p>
               </div>
 
-              <form onSubmit={submitCalendarEvent} className="space-y-4 text-xs">
+              <form onSubmit={submitCalendarEvent} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-medium text-stone-700 mb-1">Tanggal Rencana Acara</label>
+                    <label className="block type-label text-stone-700 mb-1">Tanggal Rencana Acara</label>
                     <input
                       type="date"
                       value={calTanggal}
@@ -885,14 +908,14 @@ export function GampongPortal({
                         setCalTanggal(e.target.value);
                         checkCalendar(e.target.value);
                       }}
-                      className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                     />
                   </div>
                   <div className="sm:col-span-2 flex items-end">
                     <button
                       type="button"
                       onClick={() => checkCalendar(calTanggal)}
-                      className="px-4 py-2 text-xs font-semibold text-stone-800 border border-stone-300 rounded-lg hover:bg-stone-100 cursor-pointer"
+                      className="px-4 py-2 text-sm font-medium text-stone-800 border border-stone-300 rounded-lg hover:bg-stone-100 transition-colors cursor-pointer"
                     >
                       Periksa Bentrok Kalender Sekarang
                     </button>
@@ -900,12 +923,12 @@ export function GampongPortal({
                 </div>
 
                 {calCheck && calCheck.conflicts.length > 0 && (
-                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 space-y-2">
-                    <div className="font-semibold flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-700" />
+                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-sm text-amber-950 space-y-2">
+                    <div className="font-medium flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-700" strokeWidth={1.75} />
                       Peringatan Bentrok Terdeteksi pada {formatTanggalId(calTanggal)}
                     </div>
-                    <ul className="list-disc list-inside space-y-0.5">
+                    <ul className="list-disc list-inside space-y-0.5 type-caption">
                       {calCheck.conflicts.map((c, idx) => (
                         <li key={idx}>
                           {c.kategori}: <span className="font-medium">{c.judul}</span>
@@ -913,7 +936,7 @@ export function GampongPortal({
                       ))}
                     </ul>
                     <div className="pt-1">
-                      <span className="font-medium">Saran tanggal aman terdekat: </span>
+                      <span className="type-label">Saran tanggal aman terdekat: </span>
                       <div className="flex flex-wrap gap-2 mt-1.5">
                         {calCheck.suggestions.map((s) => (
                           <button
@@ -923,7 +946,7 @@ export function GampongPortal({
                               setCalTanggal(s);
                               checkCalendar(s);
                             }}
-                            className="px-2.5 py-1 bg-white border border-amber-400 rounded font-mono text-[11px] hover:bg-amber-100 cursor-pointer"
+                            className="px-3 py-1.5 bg-white border border-amber-400 rounded technical-text hover:bg-amber-100 cursor-pointer"
                           >
                             Gunakan {formatTanggalId(s)}
                           </button>
@@ -934,43 +957,55 @@ export function GampongPortal({
                 )}
 
                 {calCheck && calCheck.conflicts.length === 0 && (
-                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4" />
-                    Tanggal {formatTanggalId(calTanggal)} aman dan bebas bentrok dengan kalender induk maupun gampong lain.
+                  <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-900 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                    Belum ada agenda gampong pada {formatTanggalId(calTanggal)}.
                   </div>
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-medium text-stone-700 mb-1">Nama Acara Gampong</label>
+                    <label className="block type-label text-stone-700 mb-1">Nama Acara Gampong</label>
                     <input
                       type="text"
                       required
                       value={calJudul}
                       onChange={(e) => setCalJudul(e.target.value)}
                       placeholder="Contoh: Musyawarah Penetapan RKPG"
-                      className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                     />
                   </div>
                   <div>
-                    <label className="block font-medium text-stone-700 mb-1">Lokasi</label>
+                    <label className="block type-label text-stone-700 mb-1">Lokasi</label>
                     <input
                       type="text"
                       required
                       value={calLokasi}
                       onChange={(e) => setCalLokasi(e.target.value)}
-                      className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                     />
                   </div>
                 </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-5 py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
-                >
-                  Simpan ke Kalender Bersama
+                <label className="flex items-center gap-2 text-sm text-stone-700">
+                  <input type="checkbox" checked={calPublik} onChange={(event) => setCalPublik(event.target.checked)} />
+                  Tampilkan di halaman publik gampong
+                </label>
+                <button type="submit" disabled={busy} className="px-5 py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24]">
+                  Simpan Agenda
                 </button>
               </form>
+              <div className="space-y-2 border-t border-stone-200 pt-4">
+                <h3 className="type-card-title">Agenda Gampong</h3>
+                {agenda.length === 0 && <p className="text-sm text-stone-600">Belum ada agenda.</p>}
+                <ul className="divide-y divide-stone-100">
+                  {agenda.map((event) => (
+                    <li key={event.id} className="py-2 text-sm">
+                      <span className="font-medium">{event.judul}</span>
+                      <span className="block text-stone-600">{formatTanggalId(event.tanggal)} · {event.lokasi} · {event.publik === false ? 'Internal' : 'Publik'}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             </div>
           )}
 
@@ -978,24 +1013,24 @@ export function GampongPortal({
           {tab === 'program_plan' && (
             <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-6">
               <div>
-                <h2 className="font-display text-2xl font-semibold text-stone-900">
+                <h2 className="type-section-title text-stone-900">
                   Panduan Bertahap Penyusunan Program Gampong
                 </h2>
-                <p className="text-xs text-stone-600 mt-1">
-                  Musyawarah → RKPG → APBG → Templat Dokumen → Cek Kalender → Rekomendasi Program Otomatis.
-                </p>
-              </div>
+                  <p className="type-body-sm text-stone-600 mt-1.5">
+                    Musyawarah → RKPG → APBG → Templat Dokumen → Cek Kalender → Rekomendasi Program Otomatis.
+                  </p>
+                </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-                {['1. Musyawarah', '2. RKPG', '3. APBG', '4. Templat', '5. Kalender', '6. Rekomendasi'].map(
-                  (label, idx) => {
-                    const stepNum = idx + 1;
-                    return (
-                      <button
-                        key={label}
-                        type="button"
-                        onClick={() => setPlanStep(stepNum)}
-                        className={`py-2 px-2 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                  {['1. Musyawarah', '2. RKPG', '3. APBG', '4. Templat', '5. Kalender', '6. Rekomendasi'].map(
+                    (label, idx) => {
+                      const stepNum = idx + 1;
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => setPlanStep(stepNum)}
+                          className={`py-2 px-2.5 type-caption font-medium rounded-lg border cursor-pointer transition-colors ${
                           planStep === stepNum
                             ? 'bg-[#14532D] text-white border-[#14532D]'
                             : 'bg-[#FAF8F4] text-stone-700 border-stone-200'
@@ -1008,75 +1043,68 @@ export function GampongPortal({
                 )}
               </div>
 
-              <div className="p-5 bg-[#FAF8F4] border border-stone-200 rounded-xl space-y-4 text-xs">
+              <div className="p-5 bg-[#FAF8F4] border border-stone-200 rounded-xl space-y-4">
                 {planStep === 1 && (
                   <div className="space-y-2">
-                    <div className="font-semibold text-stone-900">Tahap 1: Catatan Hasil Musyawarah Gampong</div>
+                    <div className="type-label text-stone-900">Tahap 1: Catatan Hasil Musyawarah Gampong</div>
                     <textarea
                       rows={3}
                       value={planMusyawarah}
                       onChange={(e) => setPlanMusyawarah(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-stone-300 rounded-lg"
+                      className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg leading-relaxed"
                     />
                   </div>
                 )}
                 {planStep === 2 && (
                   <div className="space-y-2">
-                    <div className="font-semibold text-stone-900">Tahap 2: Prioritas RKPG Tahunan</div>
+                    <div className="type-label text-stone-900">Tahap 2: Prioritas RKPG Tahunan</div>
                     <input
                       type="text"
                       value={planRkpg}
                       onChange={(e) => setPlanRkpg(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-stone-300 rounded-lg"
+                      className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg"
                     />
                   </div>
                 )}
                 {planStep === 3 && (
                   <div className="space-y-2">
-                    <div className="font-semibold text-stone-900">Tahap 3: Proyeksi Pagu APBG</div>
+                    <div className="type-label text-stone-900">Tahap 3: Proyeksi Pagu APBG</div>
                     <input
                       type="text"
                       value={planApbg}
                       onChange={(e) => setPlanApbg(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-stone-300 rounded-lg font-mono"
+                      className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg font-mono tabular-nums"
                     />
                   </div>
                 )}
                 {planStep === 4 && (
                   <div className="space-y-2">
-                    <div className="font-semibold text-stone-900">Tahap 4: Templat Dokumen Baku</div>
-                    <p className="text-stone-600">
-                      Ringkasan otomatis siap cetak: Berita Acara Musyawarah {gampong.nama} · Prioritas: {planRkpg} · Pagu: {planApbg}.
-                    </p>
+                    <div className="type-label text-stone-900">Tahap 4: Templat Dokumen Baku</div>
+                      <p className="type-body-sm text-stone-600">
+                        Ringkasan otomatis siap cetak: Berita Acara Musyawarah {gampong.nama} · Prioritas: {planRkpg} · Pagu: {planApbg}.
+                      </p>
                   </div>
                 )}
                 {planStep === 5 && (
                   <div className="space-y-3">
-                    <div className="font-semibold text-stone-900">Tahap 5: Cek Jadwal Pelaksanaan terhadap Mesin Kalender</div>
+                    <div className="type-label text-stone-900">Tahap 5: Cek Jadwal Pelaksanaan terhadap Mesin Kalender</div>
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="date"
                         value={planTanggal}
                         onChange={(e) => setPlanTanggal(e.target.value)}
-                        className="px-3 py-2 bg-white border border-stone-300 rounded-lg font-mono"
+                        className="px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg font-mono tabular-nums"
                       />
                       <button
                         type="button"
-                        onClick={async () => {
-                          const res = await fetch('/api/calendar/check', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ tanggal: planTanggal, gampongId: gampong.id }),
-                          });
-                          setPlanCalResult(await res.json());
-                        }}
-                        className="px-3.5 py-2 bg-stone-900 text-white font-semibold rounded-lg cursor-pointer"
+                        onClick={() => checkCalendar(planTanggal, true)}
+                        className="px-4 py-2 text-sm bg-stone-900 text-white font-medium rounded-lg hover:bg-stone-800 cursor-pointer"
                       >
                         Uji Tanggal di Kalender
                       </button>
                     </div>
                     {planCalResult && (
-                      <div className="text-stone-700">
+                      <div className="text-sm text-stone-700">
                         {planCalResult.conflicts.length > 0
                           ? `Bentrok terdeteksi (${planCalResult.conflicts[0].judul}). Saran aman: ${planCalResult.suggestions.join(', ')}`
                           : 'Tanggal pelaksanaan aman dan bebas bentrok.'}
@@ -1085,14 +1113,14 @@ export function GampongPortal({
                   </div>
                 )}
                 {planStep === 6 && (
-                  <div className="space-y-2">
-                    <div className="font-semibold text-stone-900">
+                  <div className="space-y-2.5">
+                    <div className="type-label text-stone-900">
                       Tahap 6: Rekomendasi Program Berbasis Potensi & Masalah {gampong.nama}
                     </div>
-                    <p className="text-stone-600">
-                      Berdasarkan potensi ({gampong.potensiUtama}) dan masalah ({gampong.masalahUtama}), sistem merekomendasikan:
-                    </p>
-                    <ul className="list-disc list-inside text-stone-800 space-y-1">
+                      <p className="type-body-sm text-stone-600">
+                        Berdasarkan potensi ({gampong.potensiUtama}) dan masalah ({gampong.masalahUtama}), sistem merekomendasikan:
+                      </p>
+                    <ul className="list-disc list-inside text-sm text-stone-800 space-y-1.5 leading-relaxed">
                       <li>Pendampingan Tata Kelola & Kemasan Produk {gampong.bumg.nama}</li>
                       <li>Penataan Arsip Aset Tanah Kas Gampong melalui modul Siaga Hukum</li>
                       <li>Penyelenggaraan Gelombang Cek Kesehatan & Sunat Cauter Kolektif pada tanggal bebas bentrok</li>
@@ -1100,12 +1128,12 @@ export function GampongPortal({
                   </div>
                 )}
 
-                <div className="flex justify-between pt-2">
+                <div className="flex flex-wrap justify-between gap-2 pt-2">
                   <button
                     type="button"
                     disabled={planStep <= 1}
                     onClick={() => setPlanStep((s) => Math.max(1, s - 1))}
-                    className="px-3 py-1.5 border border-stone-300 rounded-lg disabled:opacity-40 cursor-pointer"
+                    className="px-3.5 py-2 text-sm font-medium border border-stone-300 rounded-lg disabled:opacity-40 cursor-pointer"
                   >
                     Sebelumnya
                   </button>
@@ -1113,7 +1141,7 @@ export function GampongPortal({
                     <button
                       type="button"
                       onClick={saveProgramPlan}
-                      className="px-4 py-1.5 bg-[#14532D] text-white font-semibold rounded-lg cursor-pointer"
+                      className="px-4 py-2 text-sm bg-[#14532D] text-white font-medium rounded-lg hover:bg-[#0F3D24] cursor-pointer"
                     >
                       Simpan Progres
                     </button>
@@ -1121,7 +1149,7 @@ export function GampongPortal({
                       <button
                         type="button"
                         onClick={() => setPlanStep((s) => Math.min(6, s + 1))}
-                        className="px-3 py-1.5 bg-stone-900 text-white font-semibold rounded-lg cursor-pointer"
+                        className="px-3.5 py-2 text-sm bg-stone-900 text-white font-medium rounded-lg hover:bg-stone-800 cursor-pointer"
                       >
                         Lanjut Tahap Berikutnya
                       </button>
@@ -1135,22 +1163,38 @@ export function GampongPortal({
           {/* PROGRAM HUMANIS */}
           {tab === 'humanis' && (
             <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-              <h2 className="font-display text-2xl font-semibold text-stone-900">
+              <h2 className="type-section-title text-stone-900">
                 Program Humanis Gampong (Didanai Sponsor)
               </h2>
-              <p className="text-xs text-stone-600">
-                Kegiatan sosial dan kemanusiaan terbuka untuk relawan dan penerima manfaat gampong dengan pendanaan penuh dari sponsor mitra.
-              </p>
+                <p className="type-body-sm text-stone-600">
+                  Kegiatan sosial dan kemanusiaan terbuka untuk relawan dan penerima manfaat gampong dengan pendanaan penuh dari sponsor mitra.
+                </p>
+              <form onSubmit={createHumanis} className="grid gap-3 sm:grid-cols-2 rounded-xl border border-stone-200 p-4">
+                <h3 className="type-card-title sm:col-span-2">Buka Kegiatan Humanis</h3>
+                <label className="text-sm">Judul kegiatan<input name="judul" required maxLength={100} className="mt-1 block w-full rounded-lg border border-stone-300 p-2" /></label>
+                <label className="text-sm">Tanggal<input name="tanggal" type="date" required className="mt-1 block w-full rounded-lg border border-stone-300 p-2" /></label>
+                <label className="text-sm">Lokasi<input name="lokasi" required defaultValue={gampong.nama} className="mt-1 block w-full rounded-lg border border-stone-300 p-2" /></label>
+                <label className="text-sm">Sponsor<select name="sponsorId" required className="mt-1 block w-full rounded-lg border border-stone-300 p-2">
+                  {state.sponsors.map((sponsor) => <option key={sponsor.id} value={sponsor.id}>{sponsor.nama}</option>)}
+                </select></label>
+                <label className="text-sm">Kuota relawan<input name="kuotaRelawan" type="number" min={1} required defaultValue={20} className="mt-1 block w-full rounded-lg border border-stone-300 p-2" /></label>
+                <label className="text-sm">Kuota penerima<input name="kuotaPenerima" type="number" min={1} required defaultValue={50} className="mt-1 block w-full rounded-lg border border-stone-300 p-2" /></label>
+                <label className="text-sm sm:col-span-2">Deskripsi<textarea name="deskripsi" required rows={2} className="mt-1 block w-full rounded-lg border border-stone-300 p-2" /></label>
+                <button type="submit" disabled={busy} className="rounded-lg bg-[#14532D] px-4 py-2 text-sm font-medium text-white disabled:opacity-60">Buka Pendaftaran</button>
+              </form>
               <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl">
                 {state.humanisActivities.map((a) => (
-                  <div key={a.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div key={a.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
-                      <div className="font-semibold text-stone-900 text-sm">{a.judul}</div>
-                      <div className="text-stone-600 mt-0.5">
-                        {formatTanggalId(a.tanggal)} · Sponsor: {a.sponsorNama} · Pendaftar: {a.pendaftar.length} warga
+                      <div className="font-medium text-stone-900 text-sm">{a.judul}</div>
+                      <div className="type-caption text-stone-600 mt-0.5">
+                        <span className="technical-text">{formatTanggalId(a.tanggal)}</span> · Sponsor: {a.sponsorNama} · Pendaftar:{' '}
+                        <span className="font-mono tabular-nums">
+                          {(state.publicStats?.humanis[a.id]?.relawan ?? 0) + (state.publicStats?.humanis[a.id]?.penerima ?? 0)}
+                        </span> warga
                       </div>
                     </div>
-                    <span className="font-mono text-[#14532D] font-semibold">{a.status}</span>
+                    <span className="text-sm font-medium text-[#14532D] shrink-0">{a.status}</span>
                   </div>
                 ))}
               </div>
@@ -1163,26 +1207,26 @@ export function GampongPortal({
               <div className="lg:col-span-7 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h2 className="font-display text-2xl font-semibold text-stone-900">{gampong.bumg.nama}</h2>
-                    <p className="text-xs text-stone-600 mt-1">{gampong.bumg.deskripsi}</p>
+                    <h2 className="type-section-title text-stone-900">{gampong.bumg.nama}</h2>
+                    <p className="text-sm text-stone-600 mt-1">{gampong.bumg.deskripsi}</p>
                   </div>
-                  <span className="text-xs font-semibold text-[#14532D] shrink-0">
+                  <span className="text-sm font-medium text-[#14532D] shrink-0">
                     {gampong.bumg.pendampingStatus}
                   </span>
                 </div>
                 <div className="divide-y divide-stone-100 border-t border-stone-200">
                   {gampong.bumg.produk.length === 0 ? (
-                    <div className="py-6 text-xs text-stone-500">
+                    <div className="py-6 text-sm text-stone-600">
                       Belum ada produk BUMG. Tambahkan produk pertama di formulir sebelah untuk tampil di etalase publik.
                     </div>
                   ) : (
                     gampong.bumg.produk.map((p) => (
-                      <div key={p.id} className="py-3 text-xs flex justify-between gap-4">
+                      <div key={p.id} className="py-3.5 text-sm flex justify-between gap-4">
                         <div>
-                          <div className="font-semibold text-stone-900">{p.nama}</div>
-                          <div className="text-stone-500">{p.kategori} · {p.stok}</div>
+                          <div className="font-medium text-stone-900">{p.nama}</div>
+                          <div className="type-caption text-stone-600">{p.kategori} · {p.stok}</div>
                         </div>
-                        <div className="font-mono font-semibold text-[#14532D] shrink-0">{p.harga}</div>
+                        <div className="metric-value-sm text-[#14532D] shrink-0">{p.harga}</div>
                       </div>
                     ))
                   )}
@@ -1190,52 +1234,57 @@ export function GampongPortal({
               </div>
 
               <div className="lg:col-span-5 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-                <h3 className="font-semibold text-sm text-stone-900">Tambah Produk Etalase & Ajukan Pendampingan</h3>
-                <form onSubmit={handleAddBumgProduct} className="space-y-3 text-xs">
+                <h3 className="type-card-title text-stone-900">Tambah Produk Etalase & Ajukan Pendampingan</h3>
+                <form onSubmit={handleAddBumgProduct} className="space-y-3.5">
                   <input
                     type="text"
                     required
                     value={prdNama}
                     onChange={(e) => setPrdNama(e.target.value)}
+                    aria-label="Nama produk unggulan"
                     placeholder="Nama produk unggulan"
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                   />
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2.5">
                     <input
                       type="text"
                       required
                       value={prdHarga}
                       onChange={(e) => setPrdHarga(e.target.value)}
+                      aria-label="Harga produk"
                       placeholder="Harga (mis. Rp 35.000)"
-                      className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                     />
                     <input
                       type="text"
                       required
                       value={prdStok}
                       onChange={(e) => setPrdStok(e.target.value)}
+                      aria-label="Stok tersedia"
                       placeholder="Stok tersedia"
-                      className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                      className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                     />
                   </div>
                   <input
                     type="text"
                     value={prdKat}
                     onChange={(e) => setPrdKat(e.target.value)}
+                    aria-label="Kategori produk"
                     placeholder="Kategori"
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                   />
                   <textarea
                     rows={2}
                     value={prdDesc}
                     onChange={(e) => setPrdDesc(e.target.value)}
+                    aria-label="Deskripsi singkat produk"
                     placeholder="Deskripsi singkat produk"
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg leading-relaxed"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full py-2.5 font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                    className="w-full py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
                   >
                     Simpan ke Etalase Publik
                   </button>
@@ -1250,23 +1299,23 @@ export function GampongPortal({
               {isLocked && (
                 <div className="bg-white border border-stone-300 rounded-xl p-6 space-y-4">
                   <div className="flex items-start gap-3">
-                    <Lock className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
+                    <Lock className="w-5 h-5 text-red-700 shrink-0 mt-0.5" strokeWidth={1.75} />
                     <div>
-                      <h2 className="font-display text-xl font-semibold text-stone-900">
+                      <h2 className="type-modal-title text-stone-900">
                         Pengajuan Kasus Baru Terkunci ({gampong.siagaHukumSub})
                       </h2>
-                      <p className="text-xs text-stone-600 mt-1 leading-relaxed">
-                        {gampong.statusVerifikasi !== 'Terverifikasi'
-                          ? 'Gampong harus berstatus Terverifikasi SK terlebih dahulu oleh Admin Induk.'
-                          : 'Aktifkan langganan Siaga Hukum untuk mengajukan kasus baru. Kasus yang sudah berjalan tetap dilanjutkan dan dapat dipantau di bawah.'}
-                      </p>
+                        <p className="type-body-sm text-stone-600 mt-1.5">
+                          {gampong.statusVerifikasi !== 'Terverifikasi'
+                            ? 'Gampong harus berstatus Terverifikasi SK terlebih dahulu oleh Admin Induk.'
+                            : 'Aktifkan langganan Siaga Hukum untuk mengajukan kasus baru. Kasus yang sudah berjalan tetap dilanjutkan dan dapat dipantau di bawah.'}
+                        </p>
                     </div>
                   </div>
                   {gampong.statusVerifikasi === 'Terverifikasi' && (
                     <button
                       type="button"
                       onClick={() => setTab('langganan')}
-                      className="px-4 py-2 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                      className="px-4 py-2 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
                     >
                       Lihat Pilihan Langganan 3 / 6 / 12 Bulan
                     </button>
@@ -1277,23 +1326,23 @@ export function GampongPortal({
               {!isLocked && (
                 <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-5">
                   <div>
-                    <div className="text-xs text-stone-500">
-                      Siaga Hukum Aktif s.d. {formatTanggalId(gampong.subExpiresAt)} · Khusus Aparatur Gampong
+                    <div className="type-caption text-stone-600">
+                      Siaga Hukum Aktif s.d. <span className="technical-text">{formatTanggalId(gampong.subExpiresAt)}</span> · Khusus Aparatur Gampong
                     </div>
-                    <h2 className="font-display text-2xl font-semibold text-stone-900 mt-1">
+                    <h2 className="type-section-title text-stone-900 mt-1">
                       Ajukan Kasus Hukum Baru (Pemilahan Otomatis)
                     </h2>
                   </div>
 
                   {!isKeuchik ? (
-                    <div className="p-4 rounded-lg bg-[#FAF8F4] border border-stone-200 text-xs text-stone-700">
+                    <div className="p-4 rounded-lg bg-[#FAF8F4] border border-stone-200 type-body-sm text-stone-700">
                       Anda masuk sebagai Operator Gampong. Pengajuan kasus Siaga Hukum hanya dapat dikirim oleh akun Keuchik terverifikasi SK.
                     </div>
                   ) : (
-                    <form onSubmit={handleSubmitLegalCase} className="space-y-4 text-xs">
+                    <form onSubmit={handleSubmitLegalCase} className="space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block font-medium text-stone-700 mb-1">Kategori Permasalahan</label>
+                          <label className="block type-label text-stone-700 mb-1">Kategori Permasalahan</label>
                           <select
                             value={legalKategori}
                             onChange={(e) => {
@@ -1301,7 +1350,7 @@ export function GampongPortal({
                               setLegalKategori(nextCat);
                               setSopChecks(SOP_BY_CATEGORY[nextCat].map(() => false));
                             }}
-                            className="w-full px-3 py-2 bg-[#FAF8F4] border border-stone-300 rounded-lg"
+                            className="w-full px-3 py-2 text-sm bg-[#FAF8F4] border border-stone-300 rounded-lg"
                           >
                             {(Object.keys(SOP_BY_CATEGORY) as LegalCategory[]).map((cat) => (
                               <option key={cat} value={cat}>
@@ -1311,28 +1360,28 @@ export function GampongPortal({
                           </select>
                         </div>
                         <div>
-                          <label className="block font-medium text-stone-700 mb-1">Tenggat Waktu (Hari ke depan)</label>
+                          <label className="block type-label text-stone-700 mb-1">Tenggat Waktu (Hari ke depan)</label>
                           <input
                             type="number"
                             min={0}
                             max={90}
                             value={legalTenggat}
                             onChange={(e) => setLegalTenggat(e.target.value)}
-                            className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                            className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                           />
                         </div>
                       </div>
 
                       <div className="p-4 rounded-xl bg-[#FAF8F4] border border-stone-200 space-y-2">
-                        <div className="font-semibold text-stone-900">
+                        <div className="type-label text-stone-900">
                           SOP Otomatis: Dokumen Wajib Kategori {legalKategori}
                         </div>
-                        <p className="text-[11px] text-stone-500">
+                        <p className="type-caption text-stone-600">
                           Formulir tidak dapat dikirim sebelum seluruh dokumen inti terlampir.
                         </p>
-                        <div className="space-y-2 pt-1">
+                        <div className="space-y-2 pt-1 text-sm">
                           {sopList.map((docName, idx) => (
-                            <label key={docName} className="flex items-center gap-2 text-stone-800 cursor-pointer">
+                            <label key={docName} className="flex items-center gap-2.5 text-stone-800 cursor-pointer">
                               <input
                                 type="checkbox"
                                 checked={Boolean(sopChecks[idx])}
@@ -1347,7 +1396,7 @@ export function GampongPortal({
                       </div>
 
                       <div>
-                        <label className="block font-medium text-stone-700 mb-1">
+                        <label className="block type-label text-stone-700 mb-1">
                           Uraian Kronologi Rahasia (Hanya terbuka untuk Keuchik & Advokat)
                         </label>
                         <textarea
@@ -1356,14 +1405,14 @@ export function GampongPortal({
                           value={legalRingkasan}
                           onChange={(e) => setLegalRingkasan(e.target.value)}
                           placeholder="Jelaskan duduk perkara kedinasan secara ringkas..."
-                          className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                          className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg leading-relaxed"
                         />
                       </div>
 
                       <button
                         type="submit"
                         disabled={busy}
-                        className="px-5 py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                        className="px-5 py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
                       >
                         Kirim & Jalankan Pemilahan Otomatis
                       </button>
@@ -1374,33 +1423,34 @@ export function GampongPortal({
 
               {/* Daftar Kasus Berjalan (Tetap dapat dipantau saat terkunci!) */}
               <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-                <h3 className="font-display text-xl font-semibold text-stone-900">
+                <h3 className="type-modal-title text-stone-900">
                   Riwayat & Status Kasus {gampong.nama}
                 </h3>
                 {gampongCases.length === 0 ? (
-                  <div className="text-xs text-stone-500">Belum ada pengajuan kasus hukum.</div>
+                  <div className="text-sm text-stone-600">Belum ada pengajuan kasus hukum.</div>
                 ) : (
                   <div className="space-y-4">
                     {gampongCases.map((c) => (
-                      <div key={c.id} className="p-4 border border-stone-200 rounded-xl space-y-2 text-xs">
+                      <div key={c.id} className="p-4 border border-stone-200 rounded-xl space-y-2.5 text-sm">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono font-semibold text-stone-900">
-                            {c.nomorKasus} · {c.kategori}
+                          <span className="font-medium text-stone-900">
+                            <span className="font-mono">{c.nomorKasus}</span> · {c.kategori}
                           </span>
-                          <span className="font-semibold text-[#14532D]">
+                          <span className="type-caption font-medium text-[#14532D]">
                             {c.tingkat} · Status: {c.status}
                           </span>
                         </div>
-                        <p className="text-stone-700 leading-relaxed">{c.ringkasanRahasia}</p>
+                        <p className="type-body-sm text-stone-700">{c.ringkasanRahasia}</p>
                         {c.alasanTolak && <p className="text-red-700 font-medium">Alasan penolakan: {c.alasanTolak}</p>}
-                        <div className="text-stone-500">
+                        <div className="type-caption text-stone-600">
                           Advokat ditugaskan: <span className="font-medium text-stone-800">{c.advokatNama}</span>
                         </div>
                         {c.catatanAdvokat.length > 0 && (
-                          <div className="pt-2 border-t border-stone-100 space-y-1.5">
+                          <div className="pt-2 border-t border-stone-100 space-y-1.5 text-sm">
                             {c.catatanAdvokat.map((n, i) => (
-                              <div key={i} className="bg-[#FAF8F4] p-2.5 rounded-lg">
-                                <span className="font-semibold">{n.penulis}</span> ({n.waktu}): {n.isi}
+                              <div key={i} className="bg-[#FAF8F4] p-3 rounded-lg">
+                                <span className="font-medium text-stone-900">{n.penulis}</span>{' '}
+                                <span className="technical-text text-stone-600">({n.waktu})</span>: {n.isi}
                               </div>
                             ))}
                           </div>
@@ -1417,11 +1467,11 @@ export function GampongPortal({
           {tab === 'langganan' && (
             <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-6">
               <div>
-                <p className="text-xs text-stone-500">Akses Internal Portal Gampong</p>
-                <h2 className="font-display text-2xl font-semibold text-stone-900 mt-1">
+                <p className="type-eyebrow text-[#14532D]">Akses Internal Portal Gampong</p>
+                <h2 className="type-section-title text-stone-900 mt-1">
                   Langganan Siaga Hukum & Pembayaran Otomatis
                 </h2>
-                <p className="text-xs text-stone-600 mt-1">
+                <p className="type-body-sm text-stone-600 mt-1.5">
                   Harga langganan hanya ditampilkan di dalam portal gampong terverifikasi. Pembayaran via QRIS atau Virtual Account langsung tercatat lunas di satu buku kas pusat yayasan tanpa konfirmasi transfer manual.
                 </p>
               </div>
@@ -1442,11 +1492,11 @@ export function GampongPortal({
                         : 'border-stone-200 bg-white hover:border-stone-400'
                     }`}
                   >
-                    <div className="text-xs text-stone-500">{opt.ket}</div>
-                    <div className="font-display text-xl font-semibold text-stone-900 mt-1">
+                    <div className="type-caption text-stone-600">{opt.ket}</div>
+                    <div className="type-modal-title text-stone-900 mt-1">
                       {opt.bulan} Bulan
                     </div>
-                    <div className="font-mono text-sm font-semibold text-[#14532D] mt-2">
+                    <div className="metric-value-sm text-[#14532D] mt-2">
                       {formatRupiah(opt.harga)}
                     </div>
                   </button>
@@ -1459,7 +1509,7 @@ export function GampongPortal({
                     key={m}
                     type="button"
                     onClick={() => setMetodeBayar(m)}
-                    className={`px-4 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                    className={`px-4 py-2 text-sm font-medium rounded-lg border cursor-pointer ${
                       metodeBayar === m
                         ? 'bg-stone-900 text-white border-stone-900'
                         : 'bg-white text-stone-700 border-stone-300'
@@ -1472,7 +1522,7 @@ export function GampongPortal({
                   type="button"
                   disabled={busy || gampong.statusVerifikasi !== 'Terverifikasi'}
                   onClick={handlePaySubscription}
-                  className="px-5 py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] disabled:opacity-40 cursor-pointer"
+                  className="px-5 py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] disabled:opacity-40 transition-colors cursor-pointer"
                 >
                   Bayar Langganan {paketBulan} Bulan ({metodeBayar})
                 </button>
@@ -1483,26 +1533,30 @@ export function GampongPortal({
           {/* PENGGUNA GAMPONG */}
           {tab === 'pengguna' && (
             <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-              <h2 className="font-display text-2xl font-semibold text-stone-900">
+              <h2 className="type-section-title text-stone-900">
                 Daftar Akun Pengelola {gampong.nama}
               </h2>
-              <p className="text-xs text-stone-600">
+              <p className="type-body-sm text-stone-600">
                 Jika terjadi pergantian Keuchik atau perangkat, pengalihan akses akun dilakukan oleh Admin Induk Yayasan dengan catatan riwayat aktivitas.
               </p>
               <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl text-sm">
-                <div className="p-4 flex justify-between items-center">
+                <div className="p-4 flex flex-wrap justify-between items-center gap-2">
                   <div>
-                    <div className="font-semibold text-stone-900">{gampong.keuchikNama}</div>
-                    <div className="text-xs text-stone-500">Keuchik / Pejabat Gampong · {gampong.skNomor}</div>
+                    <div className="font-medium text-stone-900">{gampong.keuchikNama}</div>
+                    <div className="type-caption text-stone-600 mt-0.5">
+                      Keuchik / Pejabat Gampong · <span className="technical-text">{gampong.skNomor}</span>
+                    </div>
                   </div>
-                  <span className="text-xs font-semibold text-[#14532D]">Akses Penuh + Siaga Hukum</span>
+                  <span className="text-sm font-medium text-[#14532D]">Akses Penuh + Siaga Hukum</span>
                 </div>
-                <div className="p-4 flex justify-between items-center">
+                <div className="p-4 flex flex-wrap justify-between items-center gap-2">
                   <div>
-                    <div className="font-semibold text-stone-900">{gampong.operatorNama}</div>
-                    <div className="text-xs text-stone-500">Operator Gampong · WA {gampong.kontakWa}</div>
+                    <div className="font-medium text-stone-900">{gampong.operatorNama}</div>
+                    <div className="type-caption text-stone-600 mt-0.5">
+                      Operator Gampong · <span className="technical-text">WA {gampong.kontakWa}</span>
+                    </div>
                   </div>
-                  <span className="text-xs text-stone-600">Berita, Profil, Struktur, Kalender</span>
+                  <span className="text-sm text-stone-600">Berita, Profil, Struktur, Kalender</span>
                 </div>
               </div>
             </div>

@@ -1,10 +1,9 @@
 import { useState } from 'react';
 import { ArrowRight, CheckCircle2, ClipboardCheck, FileSpreadsheet } from 'lucide-react';
-import type { PlatformState, UserRole } from '../../types.ts';
+import type { PlatformState } from '../../types.ts';
 
 interface Props {
   state: PlatformState;
-  onQuickAccess: (area: 'warga' | 'gampong', role: UserRole, gampongId?: string) => void;
 }
 
 const STAGES = [
@@ -40,7 +39,7 @@ const STAGES = [
   },
 ];
 
-export function ProgramPenyusunanPage({ state, onQuickAccess }: Props) {
+export function ProgramPenyusunanPage({ state }: Props) {
   const [selectedStage, setSelectedStage] = useState(0);
   const [selectedGampongId, setSelectedGampongId] = useState(state.gampongs[0]?.id || 'gmp-1');
   const gampong = state.gampongs.find((g) => g.id === selectedGampongId) || state.gampongs[0];
@@ -48,27 +47,25 @@ export function ProgramPenyusunanPage({ state, onQuickAccess }: Props) {
   return (
     <div className="space-y-12">
       {/* Governance Pipeline Header */}
-      <section className="bg-white border border-stone-200 rounded-2xl p-6 sm:p-10 space-y-6">
+      <section className="bg-white border border-stone-200 rounded-xl p-6 sm:p-10 space-y-6">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           <div className="max-w-2xl">
-            <div className="text-xs font-mono uppercase tracking-wider text-[#14532D]">
-              Program 05 · Tata Kelola Perencanaan Gampong
+            <div className="type-eyebrow text-[#14532D]">
+              <span className="font-mono">Program 05</span> · Tata Kelola Perencanaan Gampong
             </div>
-            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-stone-900 mt-2 leading-tight">
+            <h1 className="type-page-title text-stone-900 mt-2">
               Penyusunan Program Gampong dari Musyawarah hingga Rekomendasi APBG
             </h1>
-            <p className="text-sm text-stone-600 mt-3 leading-relaxed">
-              Panduan enam tahap yang menyatukan data potensi gampong, templat dokumen resmi, dan mesin kalender bersama agar program tahunan gampong tepat waktu dan tepat sasaran.
+            <p className="type-body text-stone-600 mt-3">
+              Panduan enam tahap yang menyatukan data potensi gampong, templat dokumen resmi, dan kalender gampong agar program tahunan gampong tepat waktu dan tepat sasaran.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onQuickAccess('gampong', 'keuchik', gampong.id)}
-            className="inline-flex items-center gap-2 px-5 py-3 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] shrink-0 cursor-pointer"
+          <a href="/hubungi?program=penyusunan-program"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors shrink-0 cursor-pointer"
           >
-            Mulai Susun di Portal Gampong
-            <ArrowRight className="w-4 h-4" />
-          </button>
+            Kirim Usulan Kegiatan
+            <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+          </a>
         </div>
 
         {/* Interactive 6-Stage Horizontal Stepper */}
@@ -86,10 +83,10 @@ export function ProgramPenyusunanPage({ state, onQuickAccess }: Props) {
                     : 'bg-[#FAF8F4] text-stone-800 border-stone-200 hover:border-stone-400'
                 }`}
               >
-                <div className={`font-mono text-xs ${active ? 'text-emerald-200' : 'text-stone-500'}`}>
+                <div className={`technical-text ${active ? 'text-emerald-200' : 'text-stone-600'}`}>
                   Tahap {st.no}
                 </div>
-                <div className="font-semibold text-xs mt-1">{st.title}</div>
+                <div className="font-medium text-sm mt-1 leading-snug">{st.title}</div>
               </button>
             );
           })}
@@ -97,39 +94,39 @@ export function ProgramPenyusunanPage({ state, onQuickAccess }: Props) {
 
         <div className="p-5 rounded-xl bg-[#FAF8F4] border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="text-xs font-mono text-[#14532D]">
-              Tahap {STAGES[selectedStage].no} · {STAGES[selectedStage].title}
+            <div className="type-label text-[#14532D]">
+              <span className="font-mono">Tahap {STAGES[selectedStage].no}</span> · {STAGES[selectedStage].title}
             </div>
-            <p className="text-sm text-stone-800">{STAGES[selectedStage].desc}</p>
+            <p className="type-body text-stone-800">{STAGES[selectedStage].desc}</p>
           </div>
-          <ClipboardCheck className="w-6 h-6 text-[#14532D] shrink-0" />
+          <ClipboardCheck className="w-6 h-6 text-[#14532D] shrink-0" strokeWidth={1.75} />
         </div>
       </section>
 
       {/* Interactive Gampong Recommendation Engine Sandbox */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-5 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-          <h2 className="font-display text-2xl font-semibold text-stone-900">
+          <h2 className="type-section-title text-stone-900">
             Uji Mesin Rekomendasi Berbasis Data Gampong
           </h2>
-          <p className="text-xs text-stone-600 leading-relaxed">
+          <p className="type-body-sm text-stone-600">
             Pilih gampong untuk melihat bagaimana sistem membaca profil potensi, masalah tata kelola, dan pagu APBG untuk menyusun rekomendasi program.
           </p>
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {state.gampongs.map((g) => (
               <button
                 key={g.id}
                 type="button"
                 onClick={() => setSelectedGampongId(g.id)}
-                className={`w-full text-left p-3.5 rounded-xl border text-xs transition-colors cursor-pointer ${
+                className={`w-full text-left p-4 rounded-xl border transition-colors cursor-pointer ${
                   selectedGampongId === g.id
                     ? 'bg-[#FAF8F4] border-[#14532D]'
                     : 'bg-white border-stone-200 hover:border-stone-400'
                 }`}
               >
-                <div className="font-semibold text-stone-900">{g.nama}</div>
-                <div className="text-stone-500 mt-0.5">
-                  Kec. {g.kecamatan} · APBG {g.apbgTahunan}
+                <div className="type-card-title text-stone-900">{g.nama}</div>
+                <div className="type-caption text-stone-600 mt-0.5">
+                  Kec. {g.kecamatan} · <span className="font-mono">APBG {g.apbgTahunan}</span>
                 </div>
               </button>
             ))}
@@ -139,44 +136,44 @@ export function ProgramPenyusunanPage({ state, onQuickAccess }: Props) {
         <div className="lg:col-span-7 bg-white border border-stone-200 rounded-xl p-6 space-y-5">
           <div className="flex items-start justify-between gap-4 border-b border-stone-200 pb-4">
             <div>
-              <div className="text-xs font-mono text-stone-500">Keluaran Rekomendasi Sistem</div>
-              <h3 className="font-display text-2xl font-semibold text-stone-900 mt-1">{gampong.nama}</h3>
+              <div className="type-label text-stone-600">Keluaran Rekomendasi Sistem</div>
+              <h3 className="type-modal-title text-stone-900 mt-1">{gampong.nama}</h3>
             </div>
-            <FileSpreadsheet className="w-5 h-5 text-[#14532D]" />
+            <FileSpreadsheet className="w-5 h-5 text-[#14532D]" strokeWidth={1.75} />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="p-4 rounded-xl bg-[#FAF8F4] border border-stone-200">
-              <div className="font-semibold text-stone-900 mb-1">Potensi Terbaca</div>
-              <p className="text-stone-700 leading-relaxed">{gampong.potensiUtama}</p>
+              <div className="type-label text-stone-900 mb-1">Potensi Terbaca</div>
+              <p className="type-body-sm text-stone-700">{gampong.potensiUtama}</p>
             </div>
             <div className="p-4 rounded-xl bg-[#FAF8F4] border border-stone-200">
-              <div className="font-semibold text-stone-900 mb-1">Masalah Prioritas</div>
-              <p className="text-stone-700 leading-relaxed">{gampong.masalahUtama}</p>
+              <div className="type-label text-stone-900 mb-1">Masalah Prioritas</div>
+              <p className="type-body-sm text-stone-700">{gampong.masalahUtama}</p>
             </div>
           </div>
 
-          <div className="space-y-3 text-xs">
-            <div className="font-semibold text-stone-900">Rekomendasi Program RKPG & APBG:</div>
-            <div className="space-y-2">
-              <div className="p-3.5 rounded-lg border border-stone-200 flex items-start gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-[#14532D] shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-semibold text-stone-900">Penguatan Unit Usaha {gampong.bumg.nama}:</span>{' '}
+          <div className="space-y-3">
+            <div className="type-label text-stone-900">Rekomendasi Program RKPG & APBG</div>
+            <div className="space-y-2.5 type-body-sm">
+              <div className="p-4 rounded-lg border border-stone-200 flex items-start gap-3">
+                <CheckCircle2 className="w-4 h-4 text-[#14532D] shrink-0 mt-0.5" strokeWidth={1.75} />
+                <div className="text-stone-700">
+                  <span className="font-medium text-stone-900">Penguatan Unit Usaha {gampong.bumg.nama}:</span>{' '}
                   Alokasi peningkatan kapasitas kemasan produk unggulan serta pendampingan pembukuan BUMG.
                 </div>
               </div>
-              <div className="p-3.5 rounded-lg border border-stone-200 flex items-start gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-[#14532D] shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-semibold text-stone-900">Penertiban Tata Kelola & Aset Gampong:</span>{' '}
+              <div className="p-4 rounded-lg border border-stone-200 flex items-start gap-3">
+                <CheckCircle2 className="w-4 h-4 text-[#14532D] shrink-0 mt-0.5" strokeWidth={1.75} />
+                <div className="text-stone-700">
+                  <span className="font-medium text-stone-900">Penertiban Tata Kelola & Aset Gampong:</span>{' '}
                   Pendampingan dokumen pengadaan TPK serta inventarisasi alas hak aset tanah kas gampong.
                 </div>
               </div>
-              <div className="p-3.5 rounded-lg border border-stone-200 flex items-start gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-[#14532D] shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-semibold text-stone-900">Penjadwalan Layanan Sosial Warga:</span>{' '}
+              <div className="p-4 rounded-lg border border-stone-200 flex items-start gap-3">
+                <CheckCircle2 className="w-4 h-4 text-[#14532D] shrink-0 mt-0.5" strokeWidth={1.75} />
+                <div className="text-stone-700">
+                  <span className="font-medium text-stone-900">Penjadwalan Layanan Sosial Warga:</span>{' '}
                   Sinkronisasi jadwal cek kesehatan, sunat cauter, dan program humanis melalui mesin kalender bersama.
                 </div>
               </div>

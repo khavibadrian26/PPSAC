@@ -1,12 +1,3 @@
-export type UserRole =
-  | 'publik'
-  | 'warga'
-  | 'keuchik'
-  | 'operator'
-  | 'mitra_advokat'
-  | 'admin_program'
-  | 'admin_induk';
-
 export type VerificationStatus = 'Menunggu SK' | 'Terverifikasi' | 'Dicabut';
 
 export type SiagaHukumSubStatus = 'Belum aktif' | 'Aktif' | 'Masa tenggang' | 'Terkunci';
@@ -164,6 +155,17 @@ export interface SunatRegistration {
   nomorAntre: string;
   kodeTiketWa: string;
   createdAt: string;
+  browserReceiptHash?: string;
+}
+
+export type SunatReceipt = Pick<SunatRegistration, 'id' | 'gelombangId' | 'namaAnak' | 'nomorAntre' | 'kodeTiketWa' | 'statusBayar'>;
+
+export interface HealthRegistration {
+  id: string;
+  gelombangId: string;
+  nama: string;
+  asalGampong: string;
+  whatsapp: string;
 }
 
 export interface ScholarshipInfo {
@@ -201,6 +203,7 @@ export interface CalendarEventItem {
   gampongNama?: string;
   lokasi: string;
   catatan: string;
+  publik?: boolean;
 }
 
 export interface HumanisActivity {
@@ -218,7 +221,7 @@ export interface HumanisActivity {
   fotoLaporan: string;
   laporanRingkas: string;
   status: 'Dibuka' | 'Berlangsung' | 'Selesai';
-  pendaftar: { nama: string; peran: 'Relawan' | 'Penerima'; wa: string }[];
+  pendaftar: { nama: string; peran: 'Relawan' | 'Penerima'; wa: string; asalGampong?: string }[];
 }
 
 export interface FinanceTransaction {
@@ -273,6 +276,7 @@ export interface PlatformState {
   advokats: AdvokatMitra[];
   sunatWaves: SunatWave[];
   sunatRegistrations: SunatRegistration[];
+  healthRegistrations: HealthRegistration[];
   scholarships: ScholarshipInfo[];
   scholarshipApplications: ScholarshipApplication[];
   calendarEvents: CalendarEventItem[];
@@ -281,6 +285,14 @@ export interface PlatformState {
   sponsors: SponsorItem[];
   auditLogs: AuditLogItem[];
   programPlans: ProgramPlanDraft[];
+  publicStats?: {
+    sunat: Record<string, number>;
+    beasiswa: number;
+    humanis: Record<string, { relawan: number; penerima: number }>;
+    kasus: number;
+    kasusSelesai: number;
+    advokat: number;
+  };
   ownerDecisions: {
     wilayahLayanan: 'Aceh Barat (322 Gampong)' | 'Seluruh Aceh';
     statusProgramTambahan: 'Gratis untuk gampong terverifikasi' | 'Ikut terkunci bersama Siaga Hukum';
@@ -290,16 +302,29 @@ export interface PlatformState {
 
 export type AdminRole = 'admin_induk' | 'admin_program' | 'mitra_advokat';
 
-export interface AdminAuthStatus {
-  mode: 'env' | 'claimed' | 'bootstrap';
-  sessionTimeoutMinutes: number;
+export type GampongRole = 'keuchik' | 'operator';
+export type PortalRole = AdminRole | GampongRole;
+export type WargaService = 'sunat' | 'kesehatan' | 'beasiswa' | 'humanis';
+
+export interface PortalIdentity {
+  username: string;
+  role: PortalRole;
+  gampongId?: string;
+  advokatId?: string;
 }
 
-export interface AdminSession {
-  token: string;
-  role: AdminRole;
-  advokatId?: string;
+export interface PortalSession extends PortalIdentity {
   expiresAt: number;
   issuedAt: number;
+}
+
+export type AdminSession = PortalSession & { role: AdminRole };
+
+export function isAdminRole(role: PortalRole): role is AdminRole {
+  return role === 'admin_induk' || role === 'admin_program' || role === 'mitra_advokat';
+}
+
+export function isGampongRole(role: PortalRole): role is GampongRole {
+  return role === 'keuchik' || role === 'operator';
 }
 

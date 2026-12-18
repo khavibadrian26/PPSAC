@@ -8,17 +8,7 @@ export const IMAGE_PATHS = {
   musyawarahGampong: '/src/assets/images/news_musyawarah_gampong_1797449573905.jpg',
 } as const;
 
-export const KECAMATAN_ACEH_BARAT = [
-  'Johan Pahlawan',
-  'Meureubo',
-  'Kaway XVI',
-  'Samatiga',
-  'Arongan Lambalek',
-  'Bubon',
-  'Panton Reu',
-  'Sungai Mas',
-  'Woyla',
-];
+export { KECAMATAN_ACEH_BARAT } from './acehBaratData.ts';
 
 export const PROGRAM_CATALOG = [
   {
@@ -70,10 +60,10 @@ export const PROGRAM_CATALOG = [
     kode: '06',
     slug: 'kalender-kegiatan',
     nama: 'Kalender Kegiatan Gampong',
-    sasaran: 'Seluruh Gampong & Yayasan',
+    sasaran: 'Aparatur dan Warga Gampong',
     ringkas:
-      'Mesin kalender terpadu yang mencocokkan rencana acara dengan hari besar keagamaan, momen sensitif, dan agenda gampong lain secara otomatis.',
-    alur: 'Input rencana acara → Pencocokan kalender induk & lintas gampong → Peringatan bentrok & saran tanggal aman',
+      'Jadwal kegiatan dikelola oleh tiap gampong. Warga dapat melihat agenda yang diumumkan oleh gampongnya.',
+    alur: 'Catat agenda di gampong → Periksa jadwal setempat → Umumkan kepada warga bila perlu',
   },
   {
     kode: '07',
@@ -477,6 +467,7 @@ export const INITIAL_PLATFORM_STATE: PlatformState = {
       status: 'Terbuka',
     },
   ],
+  healthRegistrations: [],
   sunatRegistrations: [
     {
       id: 'reg-1',

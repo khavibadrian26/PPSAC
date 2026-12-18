@@ -1,43 +1,41 @@
-import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import { createServer as createViteServer } from 'vite';
-import { INITIAL_PLATFORM_STATE, IMAGE_PATHS } from './src/data/seedData.ts';
+import { INITIAL_PLATFORM_STATE, IMAGE_PATHS, PROGRAM_CATALOG } from './src/data/seedData.ts';
+import { ACCOUNT_ROLES, DATA_DIR, DEMO_MODE, hashPassword, loadAccounts, passwordMatches } from './accounts.ts';
+import type { PasswordHash, StoredAccount } from './accounts.ts';
+import { isAdminRole, isGampongRole } from './src/types.ts';
 import type {
-  AdminAuthStatus,
   AdminRole,
   AdminSession,
   BeritaJenis,
+  GampongRole,
   LegalCategory,
   LegalSeverity,
   PlatformState,
+  PortalSession,
+  SunatReceipt,
+  SunatRegistration,
 } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DB_FILE = '/tmp/yps_platform_state.json';
-const ADMIN_AUTH_FILE = '/tmp/yps_admin_auth.json';
+const DB_FILE = path.join(DATA_DIR, 'yps_platform_state.json');
+const ADMIN_AUTH_FILE = path.join(DATA_DIR, 'yps_admin_auth.json');
+const SESSION_COOKIE = 'ppsac_session';
+const SUNAT_COOKIE = 'ppsac_sunat_receipt';
+const SUNAT_RECEIPT_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 
-interface StoredAdminAuth {
-  salt: string;
-  hash: string;
-  createdAt: string;
-}
-
-interface AdminTokenPayload {
-  jti: string;
-  role: AdminRole;
-  advokatId?: string;
-  iat: number;
-  exp: number;
+interface PortalToken extends PortalSession {
+  id: string;
 }
 
 interface AuthedRequest extends express.Request {
-  adminSession?: AdminTokenPayload;
+  adminSession?: AdminSession;
 }
 
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -49,45 +47,76 @@ const MAX_FAILED_ATTEMPTS = 5;
 const SESSION_SECRET =
   process.env.ADMIN_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
-const revokedJtis = new Set<string>();
+const revokedSessions = new Map<string, number>();
 const failedLoginMap = new Map<string, { timestamps: number[]; blockedUntil?: number }>();
+const DUMMY_PASSWORD: PasswordHash = { salt: '0'.repeat(32), hash: '0'.repeat(128) };
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, expiry] of revokedSessions) if (expiry <= now) revokedSessions.delete(id);
+  for (const [ip, attempt] of failedLoginMap) {
+    if ((attempt.blockedUntil ?? 0) <= now && !attempt.timestamps.some((time) => now - time < RATE_WINDOW_MS)) {
+      failedLoginMap.delete(ip);
+    }
+  }
+}, RATE_WINDOW_MS).unref();
 
 function loadState(): PlatformState {
   try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
+    const filename = persistedFile(DB_FILE);
+    if (filename) {
+      const raw = fs.readFileSync(filename, 'utf-8');
       const parsed = JSON.parse(raw) as PlatformState;
       if (parsed && Array.isArray(parsed.gampongs)) {
+        parsed.healthRegistrations ??= [];
         return parsed;
       }
     }
   } catch (err) {
     console.warn('Gagal memuat state tersimpan, menggunakan data awal:', err);
   }
-  const fresh = structuredClone(INITIAL_PLATFORM_STATE);
+  const fresh = initialState();
   saveState(fresh);
   return fresh;
 }
 
+function initialState(): PlatformState {
+  const fresh = structuredClone(INITIAL_PLATFORM_STATE);
+  if (DEMO_MODE) {
+    const demoWave = fresh.sunatWaves.find((wave) => wave.id === 'snt-2');
+    if (demoWave) demoWave.kuotaMinimal = 2;
+  }
+  return fresh;
+}
+
 function saveState(nextState: PlatformState): void {
+  const temporaryFile = `${DB_FILE}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(nextState, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Gagal menyimpan state:', err);
+    fs.writeFileSync(temporaryFile, JSON.stringify(nextState, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    fs.renameSync(temporaryFile, DB_FILE);
+    lastSavedState = structuredClone(nextState);
+  } catch (error) {
+    if (lastSavedState) state = structuredClone(lastSavedState);
+    throw error;
   }
 }
 
-function loadAdminAuth(): StoredAdminAuth | null {
+function persistedFile(filename: string): string | undefined {
+  if (fs.existsSync(filename)) return filename;
+  if (!DEMO_MODE && !process.env.PPSAC_DATA_DIR) {
+    const legacyFilename = path.join('/tmp', path.basename(filename));
+    if (fs.existsSync(legacyFilename)) return legacyFilename;
+  }
+}
+
+function loadAdminAuth(): PasswordHash | null {
   try {
-    if (fs.existsSync(ADMIN_AUTH_FILE)) {
-      const raw = fs.readFileSync(ADMIN_AUTH_FILE, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<StoredAdminAuth>;
+    const filename = persistedFile(ADMIN_AUTH_FILE);
+    if (filename) {
+      const raw = fs.readFileSync(filename, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<PasswordHash>;
       if (parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
-        return {
-          salt: parsed.salt,
-          hash: parsed.hash,
-          createdAt: parsed.createdAt || new Date().toISOString(),
-        };
+        return { salt: parsed.salt, hash: parsed.hash };
       }
     }
   } catch (err) {
@@ -96,112 +125,64 @@ function loadAdminAuth(): StoredAdminAuth | null {
   return null;
 }
 
-function getEnvPasscode(): string | null {
-  const val = process.env.ADMIN_PASSCODE?.trim();
-  return val && val.length > 0 ? val : null;
+function sessionCookieOptions(req: express.Request): express.CookieOptions {
+  return { httpOnly: true, sameSite: 'strict', secure: req.secure, path: '/api' };
 }
 
-function getAuthMode(): AdminAuthStatus['mode'] {
-  if (getEnvPasscode()) return 'env';
-  if (loadAdminAuth()) return 'claimed';
-  return 'bootstrap';
+function encodeSession(session: PortalToken): string {
+  const payload = Buffer.from(JSON.stringify(session)).toString('base64url');
+  const signature = crypto.createHmac('sha256', SESSION_SECRET).update(`portal:${payload}`).digest('base64url');
+  return `${payload}.${signature}`;
 }
 
-function sha256Buffer(value: string): Buffer {
-  return crypto.createHash('sha256').update(value, 'utf8').digest();
+function readCookie(req: express.Request, name: string): string | undefined {
+  const prefix = `${name}=`;
+  return req.headers.cookie?.split(/;\s*/).find((part) => part.startsWith(prefix))?.slice(prefix.length);
 }
 
-function verifyPasscode(passcode: string): boolean {
-  const envPass = getEnvPasscode();
-  if (envPass) {
-    return crypto.timingSafeEqual(sha256Buffer(passcode), sha256Buffer(envPass));
-  }
-  const stored = loadAdminAuth();
-  if (!stored) return false;
-  try {
-    const derived = crypto.scryptSync(passcode, stored.salt, 64);
-    const storedBuf = Buffer.from(stored.hash, 'hex');
-    if (derived.length !== storedBuf.length) return false;
-    return crypto.timingSafeEqual(derived, storedBuf);
-  } catch {
-    return false;
-  }
-}
-
-function signAdminToken(role: AdminRole, advokatId?: string): AdminSession {
-  const iat = Date.now();
-  const exp = iat + SESSION_TTL_MS;
-  const payload: AdminTokenPayload = {
-    jti: crypto.randomUUID(),
-    role,
-    ...(advokatId ? { advokatId } : {}),
-    iat,
-    exp,
-  };
-  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const signature = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(encodedPayload)
-    .digest('base64url');
-  return {
-    token: `${encodedPayload}.${signature}`,
-    role,
-    ...(advokatId ? { advokatId } : {}),
-    issuedAt: iat,
-    expiresAt: exp,
-  };
-}
-
-function verifyAdminToken(authHeader?: string): AdminTokenPayload | null {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encodedPayload, signature] = parts;
-  if (!encodedPayload || !signature) return null;
-
-  const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(encodedPayload)
-    .digest('base64url');
-
-  const sigBuf = Buffer.from(signature, 'utf8');
-  const expBuf = Buffer.from(expectedSig, 'utf8');
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return null;
-  }
+function readSession(req: express.Request): PortalToken | null {
+  const [payload, signature, extra] = readCookie(req, SESSION_COOKIE)?.split('.') || [];
+  if (!payload || !signature || extra !== undefined) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(`portal:${payload}`).digest();
+  const supplied = Buffer.from(signature, 'base64url');
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) return null;
 
   try {
-    const parsed = JSON.parse(
-      Buffer.from(encodedPayload, 'base64url').toString('utf8')
-    ) as AdminTokenPayload;
-    if (!parsed || !parsed.jti || !parsed.role || !parsed.exp) return null;
-    if (Date.now() > parsed.exp) return null;
-    if (revokedJtis.has(parsed.jti)) return null;
-    if (!['admin_induk', 'admin_program', 'mitra_advokat'].includes(parsed.role)) return null;
-    return parsed;
+    const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as PortalToken;
+    if (!ACCOUNT_ROLES.includes(session.role) || session.expiresAt <= Date.now() || revokedSessions.has(session.id)) return null;
+    return session;
   } catch {
     return null;
   }
+}
+
+function publicSession({ id: _id, ...session }: PortalToken): PortalSession {
+  return session;
+}
+
+async function accountDirectory(): Promise<Map<string, StoredAccount>> {
+  const accounts = loadAccounts();
+  if (!DEMO_MODE && !accounts.has('admin')) {
+    const legacyPasscode = process.env.ADMIN_PASSCODE?.trim();
+    const legacyHash = legacyPasscode ? await hashPassword(legacyPasscode) : loadAdminAuth();
+    if (legacyHash) accounts.set('admin', { username: 'admin', role: 'admin_induk', ...legacyHash });
+  }
+  return accounts;
 }
 
 function getClientIp(req: express.Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
-  }
   return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
 function requireAdminAuth(allowedRoles: AdminRole[]) {
   return (req: AuthedRequest, res: express.Response, next: express.NextFunction) => {
-    const session = verifyAdminToken(req.headers.authorization);
+    const session = readSession(req);
     if (!session) {
       return res.status(401).json({
         error: 'Sesi pengelola tidak valid atau telah berakhir. Silakan autentikasi ulang.',
       });
     }
-    if (!allowedRoles.includes(session.role)) {
+    if (!isAdminRole(session.role) || !allowedRoles.includes(session.role)) {
       appendAudit(
         `Peran: ${session.role}`,
         'Sistem RBAC',
@@ -214,12 +195,39 @@ function requireAdminAuth(allowedRoles: AdminRole[]) {
         error: `Akses ditolak. Fitur ini khusus untuk peran: ${allowedRoles.join(', ')}.`,
       });
     }
-    req.adminSession = session;
+    req.adminSession = { ...publicSession(session), role: session.role };
     next();
   };
 }
 
+let lastSavedState: PlatformState | undefined;
 let state: PlatformState = loadState();
+lastSavedState = structuredClone(state);
+
+function requireGampongAuth(
+  gampongId: (req: express.Request) => unknown,
+  roles: readonly GampongRole[] = ['keuchik', 'operator'],
+): express.RequestHandler {
+  return (req, res, next) => {
+    const session = readSession(req);
+    if (!session) return res.status(401).json({ error: 'Silakan masuk dengan akun gampong.' });
+    if (!isGampongRole(session.role) || !roles.includes(session.role) ||
+        !session.gampongId || session.gampongId !== gampongId(req)) {
+      return res.status(403).json({ error: 'Akun ini tidak memiliki akses ke layanan gampong tersebut.' });
+    }
+    next();
+  };
+}
+
+const currentGampongBody = requireGampongAuth((req) => req.body?.gampongId);
+const currentKeuchikBody = requireGampongAuth((req) => req.body?.gampongId, ['keuchik']);
+const currentKeuchikParam = requireGampongAuth((req) => req.params.id, ['keuchik']);
+const currentOperatorBody = requireGampongAuth((req) => req.body?.gampongId, ['operator']);
+const currentOperatorParam = requireGampongAuth((req) => req.params.id, ['operator']);
+
+function agendaGampong(gampongId: string) {
+  return state.calendarEvents.filter((event) => event.kategori === 'Acara Gampong' && event.gampongId === gampongId);
+}
 
 function nowTimestamp(): string {
   const d = new Date();
@@ -232,7 +240,13 @@ function nowTimestamp(): string {
 }
 
 function todayDate(): string {
-  return new Date().toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+}
+
+function validDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function appendAudit(aktor: string, peranAktor: string, aksi: string, target: string, detail: string) {
@@ -247,16 +261,18 @@ function appendAudit(aktor: string, peranAktor: string, aksi: string, target: st
   });
 }
 
-function maskNik(nik: string): string {
-  const clean = String(nik || '');
-  if (clean.length <= 8) return '••••••••';
-  return `${clean.slice(0, 4)}••••••••${clean.slice(-4)}`;
+function readSunatReceiptKey(req: express.Request): string | undefined {
+  const key = readCookie(req, SUNAT_COOKIE);
+  return key && /^[A-Za-z0-9_-]{43}$/.test(key) ? key : undefined;
 }
 
-function maskPhone(phone: string): string {
-  const clean = String(phone || '');
-  if (clean.length <= 4) return '••••';
-  return `••••••${clean.slice(-4)}`;
+function sunatReceiptHash(key: string | undefined): string | undefined {
+  return key ? crypto.createHash('sha256').update(key).digest('hex') : undefined;
+}
+
+function toSunatReceipt(registration: SunatRegistration): SunatReceipt {
+  const { id, gelombangId, namaAnak, nomorAntre, kodeTiketWa, statusBayar } = registration;
+  return { id, gelombangId, namaAnak, nomorAntre, kodeTiketWa, statusBayar };
 }
 
 function sanitizeHttpUrl(raw: unknown): string | null {
@@ -277,36 +293,54 @@ function escapeCsvCell(value: unknown): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-function sanitizePublicState(raw: PlatformState): PlatformState {
-  const clone = structuredClone(raw);
-  clone.legalCases = clone.legalCases.map((c) => ({
-    ...c,
-    ringkasanRahasia: '[DIRAHASIAKAN — Akses Terbatas Gampong & Advokat]',
-    catatanAdvokat: [],
-  }));
-  clone.advokats = clone.advokats.map((a) => ({
-    ...a,
-    kontakWa: '[Terlindungi]',
-  }));
-  clone.sunatRegistrations = clone.sunatRegistrations.map((r) => ({
-    ...r,
-    nikAnak: maskNik(r.nikAnak),
-    noWaWali: maskPhone(r.noWaWali),
-  }));
-  clone.scholarshipApplications = clone.scholarshipApplications.map((appItem) => ({
-    ...appItem,
-    kontakWa: maskPhone(appItem.kontakWa),
-  }));
-  clone.humanisActivities = clone.humanisActivities.map((act) => ({
-    ...act,
-    pendaftar: act.pendaftar.map((p) => ({ ...p, wa: maskPhone(p.wa) })),
-  }));
-  clone.auditLogs = [];
-  return clone;
+function visibleState(req: express.Request): PlatformState {
+  const session = readSession(req);
+  const gampongId = session && isGampongRole(session.role) ? session.gampongId : undefined;
+  const keuchikId = session?.role === 'keuchik' ? gampongId : undefined;
+  const sunatCounts = new Map<string, number>();
+  for (const registration of state.sunatRegistrations) {
+    const wave = registration.gelombangId;
+    sunatCounts.set(wave, (sunatCounts.get(wave) ?? 0) + 1);
+  }
+  return {
+    gampongs: state.gampongs,
+    news: state.news.filter((item) => item.status === 'Terbit' || (gampongId && item.gampongId === gampongId)),
+    legalCases: keuchikId ? state.legalCases.filter((item) => item.gampongId === keuchikId).map((item) => ({
+      ...item,
+      ringkasanRahasia: '[Khusus Keuchik dan advokat yang menangani]',
+      catatanAdvokat: [],
+    })) : [],
+    advokats: [],
+    sunatWaves: state.sunatWaves,
+    sunatRegistrations: [],
+    healthRegistrations: [],
+    scholarships: state.scholarships,
+    scholarshipApplications: [],
+    calendarEvents: state.calendarEvents.filter((item) => item.kategori !== 'Acara Gampong' || item.gampongId === gampongId),
+    humanisActivities: state.humanisActivities.map((item) => ({ ...item, pendaftar: [] })),
+    transactions: [],
+    sponsors: state.sponsors,
+    auditLogs: [],
+    programPlans: keuchikId ? state.programPlans.filter((item) => item.gampongId === keuchikId) : [],
+    ownerDecisions: state.ownerDecisions,
+    publicStats: {
+      sunat: Object.fromEntries(sunatCounts),
+      beasiswa: state.scholarshipApplications.length,
+      humanis: Object.fromEntries(state.humanisActivities.map((item) => {
+        const relawan = item.pendaftar.filter((entry) => entry.peran === 'Relawan').length;
+        return [item.id, { relawan, penerima: item.pendaftar.length - relawan }];
+      })),
+      kasus: state.legalCases.length,
+      kasusSelesai: state.legalCases.filter((item) => item.status === 'Selesai').length,
+      advokat: state.advokats.length,
+    },
+  };
 }
 
 function buildAdminScopedState(role: AdminRole, advokatId?: string): PlatformState {
   const clone = structuredClone(state);
+  clone.calendarEvents = clone.calendarEvents.filter((event) => event.kategori !== 'Acara Gampong');
+  clone.sunatRegistrations = clone.sunatRegistrations.map(({ browserReceiptHash: _hash, ...registration }) => registration);
 
   if (role === 'admin_induk') {
     // Sesuai PDF Hal. 5: Admin Induk melihat nomor kasus, tingkat, advokat, dan status saja tanpa isi perkara.
@@ -322,17 +356,14 @@ function buildAdminScopedState(role: AdminRole, advokatId?: string): PlatformSta
     // Mitra Advokat hanya melihat kasus yang ditugaskan kepadanya beserta rincian rahasianya.
     clone.legalCases = clone.legalCases.filter((c) => c.advokatId === advokatId);
     clone.transactions = [];
-    clone.sunatRegistrations = clone.sunatRegistrations.map((r) => ({
-      ...r,
-      nikAnak: maskNik(r.nikAnak),
-      noWaWali: maskPhone(r.noWaWali),
-    }));
-    clone.auditLogs = clone.auditLogs.filter(
-      (l) =>
-        l.peranAktor === 'Mitra Advokat' ||
-        l.peranAktor === 'Sistem Otomatis' ||
-        l.aksi.includes('Kasus')
-    );
+    clone.healthRegistrations = [];
+    clone.sunatRegistrations = [];
+    clone.scholarshipApplications = [];
+    clone.humanisActivities = [];
+    clone.programPlans = [];
+    clone.advokats = clone.advokats.filter((a) => a.id === advokatId);
+    const assignedCases = new Set(clone.legalCases.map((c) => c.nomorKasus));
+    clone.auditLogs = clone.auditLogs.filter((entry) => assignedCases.has(entry.target));
     return clone;
   }
 
@@ -346,31 +377,18 @@ function buildAdminScopedState(role: AdminRole, advokatId?: string): PlatformSta
   return clone;
 }
 
-function checkCalendarConflicts(tanggal: string, gampongId?: string) {
-  const conflicts = state.calendarEvents.filter(
-    (ev) =>
-      ev.tanggal === tanggal &&
-      (ev.kategori === 'Hari Besar' ||
-        ev.kategori === 'Momen Sensitif' ||
-        ev.kategori === 'Agenda Yayasan' ||
-        (ev.kategori === 'Acara Gampong' && ev.gampongId !== gampongId))
-  );
+function checkCalendarConflicts(tanggal: string, gampongId: string) {
+  const events = agendaGampong(gampongId);
+  const conflicts = events.filter((event) => event.tanggal === tanggal);
 
   const suggestions: string[] = [];
   if (conflicts.length > 0) {
-    const base = new Date(`${tanggal}T00:00:00`);
+    const base = new Date(`${tanggal}T00:00:00Z`);
     for (let offset = 1; offset <= 21 && suggestions.length < 3; offset++) {
       const candidate = new Date(base);
-      candidate.setDate(base.getDate() + offset);
+      candidate.setUTCDate(base.getUTCDate() + offset);
       const iso = candidate.toISOString().slice(0, 10);
-      const hasConflict = state.calendarEvents.some(
-        (ev) =>
-          ev.tanggal === iso &&
-          (ev.kategori === 'Hari Besar' ||
-            ev.kategori === 'Momen Sensitif' ||
-            ev.kategori === 'Agenda Yayasan' ||
-            (ev.kategori === 'Acara Gampong' && ev.gampongId !== gampongId))
-      );
+      const hasConflict = events.some((event) => event.tanggal === iso);
       if (!hasConflict) {
         suggestions.push(iso);
       }
@@ -396,7 +414,7 @@ function defaultCoverForNews(jenis: BeritaJenis): string {
   }
 }
 
-const aiClient = process.env.GEMINI_API_KEY
+const aiClient = !DEMO_MODE && process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -406,6 +424,7 @@ const aiClient = process.env.GEMINI_API_KEY
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  if (process.env.PPSAC_TRUST_PROXY === 'loopback') app.set('trust proxy', 'loopback');
   app.use(express.json({ limit: '5mb' }));
 
   // Baseline security headers (iframe-compatible)
@@ -415,206 +434,79 @@ async function startServer() {
     next();
   });
 
-  // ==========================================
-  // ADMIN AUTHENTICATION & SECURITY ENDPOINTS
-  // ==========================================
-  app.get('/api/admin/auth/status', (_req, res) => {
+  const accounts = await accountDirectory();
+
+  app.use('/api/auth', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      mode: getAuthMode(),
-      sessionTimeoutMinutes: Math.round(SESSION_TTL_MS / 60000),
-      advokats: state.advokats.map((a) => ({
-        id: a.id,
-        nama: a.nama,
-        bebanAktif: a.bebanAktif,
-      })),
-    });
+    next();
   });
-
-  app.post('/api/admin/auth/setup', (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    if (getEnvPasscode()) {
-      return res.status(409).json({
-        error: 'Sandi pengelola sudah diatur melalui Secrets server.',
-      });
-    }
-    if (loadAdminAuth()) {
-      return res.status(409).json({
-        error: 'Sandi pengelola sudah diklaim sebelumnya. Silakan masuk dengan sandi tersebut.',
-      });
-    }
-
-    const { passcode, confirmPasscode, role, advokatId } = req.body as {
-      passcode?: string;
-      confirmPasscode?: string;
-      role?: AdminRole;
-      advokatId?: string;
-    };
-
-    const cleanPass = typeof passcode === 'string' ? passcode : '';
-    const cleanConfirm = typeof confirmPasscode === 'string' ? confirmPasscode : '';
-
-    if (cleanPass.length < 8) {
-      return res.status(400).json({ error: 'Sandi admin minimal 8 karakter.' });
-    }
-    if (cleanPass !== cleanConfirm) {
-      return res.status(400).json({ error: 'Konfirmasi sandi tidak cocok.' });
-    }
-
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = crypto.scryptSync(cleanPass, salt, 64).toString('hex');
-    const record: StoredAdminAuth = {
-      salt,
-      hash,
-      createdAt: new Date().toISOString(),
-    };
-
-    try {
-      fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(record, null, 2), {
-        encoding: 'utf-8',
-        mode: 0o600,
-        flag: 'wx',
-      });
-    } catch {
-      return res.status(409).json({ error: 'Sandi pengelola sudah diklaim.' });
-    }
-
-    const targetRole: AdminRole =
-      role && ['admin_induk', 'admin_program', 'mitra_advokat'].includes(role)
-        ? role
-        : 'admin_induk';
-    const resolvedAdvId =
-      targetRole === 'mitra_advokat'
-        ? state.advokats.find((a) => a.id === advokatId)?.id || state.advokats[0]?.id
-        : undefined;
-
-    const session = signAdminToken(targetRole, resolvedAdvId);
-    appendAudit(
-      'Admin Induk',
-      'Sistem Keamanan',
-      'Aktivasi Sandi Pengelola Pertama',
-      'Panel Pengelola',
-      'Sandi pengelola diklaim dan disimpan dengan enkripsi scrypt + salt acak.'
-    );
-    saveState(state);
-
-    res.json({
-      mode: 'claimed',
-      session,
-      state: buildAdminScopedState(session.role, session.advokatId),
-    });
+  app.get('/api/auth/session', (req, res) => {
+    const session = readSession(req);
+    res.json({ session: session ? publicSession(session) : null, demo: DEMO_MODE });
   });
-
-  app.post('/api/admin/auth/login', (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
+  app.post('/api/auth/login', async (req, res, next) => {
     const ip = getClientIp(req);
     const now = Date.now();
     const record = failedLoginMap.get(ip) || { timestamps: [] };
-    record.timestamps = record.timestamps.filter((t) => now - t < RATE_WINDOW_MS);
+    record.timestamps = record.timestamps.filter((time) => now - time < RATE_WINDOW_MS);
 
     if (record.blockedUntil && now < record.blockedUntil) {
-      const retryAfterSeconds = Math.ceil((record.blockedUntil - now) / 1000);
-      return res.status(429).json({
-        error: `Terlalu banyak percobaan sandi salah. Akses dikunci selama ${Math.ceil(retryAfterSeconds / 60)} menit.`,
-        retryAfterSeconds,
-      });
+      const retryAfter = Math.ceil((record.blockedUntil - now) / 1000);
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({ error: 'Terlalu banyak percobaan masuk. Coba lagi dalam beberapa menit.' });
     }
+    failedLoginMap.set(ip, record);
 
-    if (getAuthMode() === 'bootstrap') {
-      return res.status(400).json({
-        error: 'Sandi pengelola belum diklaim. Silakan buat sandi admin terlebih dahulu.',
-      });
-    }
-
-    const { passcode, role, advokatId } = req.body as {
-      passcode?: string;
-      role?: AdminRole;
-      advokatId?: string;
-    };
-
-    if (!role || !['admin_induk', 'admin_program', 'mitra_advokat'].includes(role)) {
-      return res.status(400).json({ error: 'Peran pengelola tidak valid.' });
-    }
-
-    let chosenAdvId: string | undefined;
-    if (role === 'mitra_advokat') {
-      const adv = state.advokats.find((a) => a.id === advokatId);
-      if (!adv) {
-        return res.status(400).json({ error: 'Pilih identitas Mitra Advokat yang valid.' });
-      }
-      chosenAdvId = adv.id;
-    }
-
-    const cleanPass = typeof passcode === 'string' ? passcode : '';
-    if (!cleanPass || !verifyPasscode(cleanPass)) {
-      record.timestamps.push(now);
-      let blockedNow = false;
-      if (record.timestamps.length >= MAX_FAILED_ATTEMPTS) {
-        record.blockedUntil = now + LOCKOUT_MS;
-        blockedNow = true;
-      }
-      failedLoginMap.set(ip, record);
-
-      appendAudit(
-        `IP ${ip}`,
-        'Sistem Keamanan',
-        blockedNow ? 'Penguncian Brute-Force Aktif' : 'Percobaan Masuk Gagal',
-        `Panel Pengelola (${role})`,
-        `Gagal autentikasi (${record.timestamps.length}/${MAX_FAILED_ATTEMPTS} percobaan dalam 10 menit).`
-      );
-      saveState(state);
-
-      if (blockedNow) {
-        return res.status(429).json({
-          error: 'Batas percobaan terlampaui. Akses pengelola dikunci 15 menit.',
-          retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1000),
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' && req.body.password.length <= 256 ? req.body.password : '';
+    const account = accounts.get(username);
+    try {
+      const matches = await passwordMatches(password, account || DUMMY_PASSWORD);
+      const assigned = account &&
+        (!account.gampongId || state.gampongs.some((item) => item.id === account.gampongId)) &&
+        (!account.advokatId || state.advokats.some((item) => item.id === account.advokatId));
+      if (!assigned || !matches) {
+        record.timestamps.push(now);
+        const blocked = record.timestamps.length >= MAX_FAILED_ATTEMPTS;
+        if (blocked) {
+          record.blockedUntil = now + LOCKOUT_MS;
+          res.setHeader('Retry-After', String(LOCKOUT_MS / 1000));
+        }
+        appendAudit(`IP ${ip}`, 'Sistem Keamanan', blocked ? 'Penguncian Akses Aktif' : 'Percobaan Masuk Gagal',
+          'Halaman Masuk', `${record.timestamps.length} percobaan gagal.`);
+        saveState(state);
+        return res.status(blocked ? 429 : 401).json({
+          error: blocked ? 'Terlalu banyak percobaan masuk. Coba lagi dalam 15 menit.' : 'Nama pengguna atau kata sandi salah.',
         });
       }
 
-      const remaining = MAX_FAILED_ATTEMPTS - record.timestamps.length;
-      return res.status(401).json({
-        error: `Kode sandi pengelola salah. Sisa percobaan sebelum penguncian: ${remaining}x.`,
-      });
+      failedLoginMap.delete(ip);
+      const { username, role, gampongId, advokatId } = account;
+      const session: PortalToken = {
+        id: crypto.randomUUID(), username, role, gampongId, advokatId,
+        issuedAt: now, expiresAt: now + SESSION_TTL_MS,
+      };
+      appendAudit(username, 'Sistem Keamanan', 'Sesi Dibuka', role, 'Akun berhasil masuk ke portal yang ditetapkan.');
+      saveState(state);
+      const previous = readSession(req);
+      if (previous) revokedSessions.set(previous.id, previous.expiresAt);
+      res.cookie(SESSION_COOKIE, encodeSession(session), { ...sessionCookieOptions(req), maxAge: SESSION_TTL_MS });
+      res.json({ session: publicSession(session) });
+    } catch (error) {
+      next(error);
     }
-
-    // Success -> clear failure counter
-    failedLoginMap.delete(ip);
-    const session = signAdminToken(role, chosenAdvId);
-    appendAudit(
-      role === 'mitra_advokat'
-        ? state.advokats.find((a) => a.id === chosenAdvId)?.nama || 'Mitra Advokat'
-        : role === 'admin_induk'
-          ? 'Admin Induk'
-          : 'Admin Program',
-      'Sistem Keamanan',
-      'Sesi Pengelola Dibuka',
-      `Peran ${role}`,
-      `Token sesi diterbitkan (berlaku ${Math.round(SESSION_TTL_MS / 60000)} menit).`
-    );
-    saveState(state);
-
-    res.json({
-      session,
-      state: buildAdminScopedState(session.role, session.advokatId),
-    });
   });
-
-  app.post('/api/admin/auth/logout', (req: AuthedRequest, res) => {
-    const session = verifyAdminToken(req.headers.authorization);
+  app.post('/api/auth/logout', (req, res) => {
+    const session = readSession(req);
+    res.clearCookie(SESSION_COOKIE, sessionCookieOptions(req));
     if (session) {
-      revokedJtis.add(session.jti);
-      appendAudit(
-        session.role,
-        'Sistem Keamanan',
-        'Sesi Pengelola Dikunci',
-        'Panel Pengelola',
-        'Pengguna mengunci sesi secara manual dan token dicabut di server.'
-      );
+      revokedSessions.set(session.id, session.expiresAt);
+      appendAudit(session.username, 'Sistem Keamanan', 'Sesi Ditutup', session.role, 'Pengguna keluar dari portal.');
       saveState(state);
     }
     res.json({ ok: true });
   });
-
+ 
   app.get(
     '/api/admin/state',
     requireAdminAuth(['admin_induk', 'admin_program', 'mitra_advokat']),
@@ -629,10 +521,9 @@ async function startServer() {
       res.json({
         state: buildAdminScopedState(session.role, session.advokatId),
         securityMeta: {
-          authMode: getAuthMode(),
           activeLockouts,
-          revokedTokensCount: revokedJtis.size,
-          sessionExpiresAt: session.exp,
+          revokedTokensCount: revokedSessions.size,
+          sessionExpiresAt: session.expiresAt,
         },
       });
     }
@@ -641,12 +532,29 @@ async function startServer() {
   // ==========================================
   // PUBLIC & PORTAL ENDPOINTS (SANITIZED)
   // ==========================================
-  app.get('/api/state', (_req, res) => {
-    res.json(sanitizePublicState(state));
+  app.get('/api/state', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(visibleState(req));
+  });
+
+  app.post('/api/contact', (req, res) => {
+    const nama = String(req.body?.nama || '').trim().slice(0, 100);
+    const gampong = String(req.body?.gampong || '').trim().slice(0, 100);
+    const wa = String(req.body?.wa || '').trim().slice(0, 24);
+    const pesan = String(req.body?.pesan || '').trim().slice(0, 1000);
+    const program = PROGRAM_CATALOG.find((item) => item.slug === req.body?.program);
+    if (!nama || !wa || !pesan) {
+      return res.status(400).json({ error: 'Isi nama, nomor WhatsApp, dan pesan.' });
+    }
+    appendAudit(nama, 'Warga', 'Pesan Sekretariat', program?.nama || gampong || 'Sekretariat',
+      `WhatsApp ${wa}${gampong ? ` · ${gampong}` : ''}\n${pesan}`);
+    saveState(state);
+    res.json({ ok: true });
   });
 
   // Scoped endpoint for Gampong Portal to inspect its own gampong's legal cases
-  app.get('/api/gampong/:id/legal-cases', (req, res) => {
+  app.get('/api/gampong/:id/legal-cases', currentKeuchikParam, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const gampong = state.gampongs.find((g) => g.id === req.params.id);
     if (!gampong) return res.status(404).json({ error: 'Gampong tidak ditemukan.' });
     const cases = state.legalCases.filter((c) => c.gampongId === gampong.id);
@@ -654,7 +562,7 @@ async function startServer() {
   });
 
   app.post('/api/state/reset', requireAdminAuth(['admin_induk']), (req: AuthedRequest, res) => {
-    state = structuredClone(INITIAL_PLATFORM_STATE);
+    state = initialState();
     appendAudit('Admin Induk', 'Admin Induk', 'Reset Data Platform', 'Sistem', 'Data platform dikembalikan ke kondisi awal.');
     saveState(state);
     const session = req.adminSession!;
@@ -662,7 +570,7 @@ async function startServer() {
   });
 
   // Update Gampong Profile, Struktur, Infografis
-  app.post('/api/gampong/:id/profile', (req, res) => {
+  app.post('/api/gampong/:id/profile', currentOperatorParam, (req, res) => {
     const gampong = state.gampongs.find((g) => g.id === req.params.id);
     if (!gampong) return res.status(404).json({ error: 'Gampong tidak ditemukan.' });
 
@@ -698,7 +606,7 @@ async function startServer() {
       'Memperbarui profil, perangkat, dan data infografis gampong.'
     );
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json(visibleState(req));
   });
 
   // Admin Induk: Verifikasi SK & Pengalihan Akses Keuchik/Operator
@@ -763,16 +671,23 @@ async function startServer() {
   });
 
   // Gemini AI News Composer (Server-side Interactions API)
-  app.post('/api/ai/compose-news', async (req, res) => {
-    const { gampongNama, kecamatan, jenis, apa, kapan, diMana, siapa, hasil } = req.body;
+  app.post('/api/ai/compose-news', currentOperatorBody, async (req, res) => {
+    const { gampongId, jenis, apa, kapan, diMana, siapa, hasil } = req.body;
+    const gampong = state.gampongs.find((item) => item.id === gampongId);
+    if (!gampong) return res.status(404).json({ error: 'Gampong tidak ditemukan.' });
+    const { nama: gampongNama, kecamatan } = gampong;
     if (!apa || !kapan || !diMana || !siapa || !hasil) {
       return res.status(400).json({ error: 'Lengkapi kelima jawaban (Apa, Kapan, Di mana, Siapa, Hasil) terlebih dahulu.' });
     }
 
+    const fallback = {
+      judul: `${String(apa).trim()} — ${String(gampongNama || 'Gampong').trim()}`.slice(0, 80),
+      ringkasan: `${String(apa).trim()} berlangsung pada ${kapan} di ${diMana}.`.slice(0, 180),
+      isi: `${String(apa).trim()} berlangsung pada ${kapan} di ${diMana}. Kegiatan ini melibatkan ${siapa}.\n\nHasil kegiatan: ${hasil}`,
+      source: 'template',
+    };
     if (!aiClient) {
-      return res.status(503).json({
-        error: 'GEMINI_API_KEY belum terpasang di server. Atur kunci di panel Secrets untuk menjalankan penyusun berita AI.',
-      });
+      return res.json(fallback);
     }
 
     try {
@@ -814,20 +729,23 @@ Aturan penulisan:
 
       const rawText = interaction.output_text?.trim() || '{}';
       const parsed = JSON.parse(rawText) as { judul: string; ringkasan: string; isi: string };
+      if (!parsed.judul?.trim() || !parsed.ringkasan?.trim() || !parsed.isi?.trim()) {
+        return res.json(fallback);
+      }
       res.json({
-        judul: (parsed.judul || '').slice(0, 85),
-        ringkasan: parsed.ringkasan || '',
-        isi: parsed.isi || '',
+        judul: parsed.judul.trim().slice(0, 80),
+        ringkasan: parsed.ringkasan.trim().slice(0, 180),
+        isi: parsed.isi.trim(),
+        source: 'gemini',
       });
-    } catch (error: unknown) {
-      console.error('Error AI compose news:', error);
-      const errMsg = error instanceof Error ? error.message : 'Gagal menghubungi layanan Gemini.';
-      res.status(500).json({ error: `Penyusun berita AI gagal: ${errMsg}` });
+    } catch {
+      console.warn('Gemini tidak dapat menyusun berita. Draf dari templat digunakan.');
+      res.json(fallback);
     }
   });
 
   // Publish / Submit News
-  app.post('/api/news', (req, res) => {
+  app.post('/api/news', currentOperatorBody, (req, res) => {
     const { gampongId, jenis, judul, ringkasan, isi, jawaban5W1H, fotoUrl } = req.body;
     const gampong = state.gampongs.find((g) => g.id === gampongId);
     if (!gampong) return res.status(404).json({ error: 'Gampong tidak ditemukan.' });
@@ -842,7 +760,9 @@ Aturan penulisan:
       return res.status(400).json({ error: 'Judul dan isi berita wajib diisi.' });
     }
 
-    const safeFoto = sanitizeHttpUrl(fotoUrl);
+    const safeFoto = Object.values(IMAGE_PATHS).some((url) => url === fotoUrl)
+      ? fotoUrl
+      : sanitizeHttpUrl(fotoUrl);
     const finalFoto = safeFoto || defaultCoverForNews(jenis);
     const newItem = {
       id: `brt-${Date.now()}`,
@@ -870,7 +790,7 @@ Aturan penulisan:
       cleanJudul
     );
     saveState(state);
-    res.json({ state: sanitizePublicState(state), berita: newItem });
+    res.json({ state: visibleState(req), berita: newItem });
   });
 
   app.post(
@@ -908,7 +828,7 @@ Aturan penulisan:
   );
 
   // Siaga Hukum: Subscription Payment (QRIS / Virtual Account)
-  app.post('/api/subscriptions/pay', (req, res) => {
+  app.post('/api/subscriptions/pay', currentKeuchikBody, (req, res) => {
     const { gampongId, paketBulan, metode } = req.body as {
       gampongId: string;
       paketBulan: 3 | 6 | 12;
@@ -954,11 +874,11 @@ Aturan penulisan:
       `Paket ${validMonths} bulan lunas otomatis via ${metode}. Berlaku s.d. ${gampong.subExpiresAt}.`
     );
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json(visibleState(req));
   });
 
   // Siaga Hukum: Auto-Triage Legal Case Submission
-  app.post('/api/legal-cases', (req, res) => {
+  app.post('/api/legal-cases', currentKeuchikBody, (req, res) => {
     const { gampongId, kategori, ringkasanRahasia, tenggatHari, dokumenWajib } = req.body as {
       gampongId: string;
       kategori: LegalCategory;
@@ -976,8 +896,12 @@ Aturan penulisan:
       return res.status(403).json({ error: 'Langganan Siaga Hukum terkunci. Selesaikan pembayaran langganan untuk mengajukan kasus baru.' });
     }
 
-    if (!Array.isArray(dokumenWajib) || dokumenWajib.some((d) => !d.terunggah)) {
+    if (!Array.isArray(dokumenWajib) || dokumenWajib.length === 0 ||
+        dokumenWajib.some((d) => !d || typeof d.nama !== 'string' || !d.nama.trim() || d.terunggah !== true)) {
       return res.status(400).json({ error: 'SOP otomatis menolak pengiriman: seluruh dokumen wajib kategori ini harus dicentang lengkap.' });
+    }
+    if (typeof ringkasanRahasia !== 'string' || !ringkasanRahasia.trim()) {
+      return res.status(400).json({ error: 'Isi ringkasan perkara terlebih dahulu.' });
     }
 
     let tingkat: LegalSeverity = 'Biasa';
@@ -1045,7 +969,7 @@ Aturan penulisan:
         : `Ditugaskan ke ${advokatNama} (batas tanggapan ${batasTanggapanJam} jam).`
     );
     saveState(state);
-    res.json({ state: sanitizePublicState(state), legalCase: newCase });
+    res.json({ state: visibleState(req), legalCase: newCase });
   });
 
   app.post(
@@ -1077,6 +1001,9 @@ Aturan penulisan:
           error: 'Sesuai aturan kerahasiaan, Admin Induk tidak mengirim catatan perkara.',
         });
       }
+      if (k.status === 'Selesai' || k.status === 'Ditolak') {
+        return res.status(409).json({ error: 'Perkara ini sudah ditutup.' });
+      }
 
       const activeAdvName =
         state.advokats.find((a) => a.id === session.advokatId)?.nama || k.advokatNama;
@@ -1099,7 +1026,8 @@ Aturan penulisan:
         const prevAdv = k.advokatNama;
         const alternatives = state.advokats
           .filter((a) => a.id !== k.advokatId)
-          .sort((a, b) => a.bebanAktif - b.bebanAktif);
+          .sort((a, b) => Number(b.spesialisasi.includes(k.kategori)) - Number(a.spesialisasi.includes(k.kategori)) ||
+            a.bebanAktif - b.bebanAktif);
         if (alternatives.length > 0) {
           const nextAdv = alternatives[0];
           const oldAdv = state.advokats.find((a) => a.id === k.advokatId);
@@ -1144,23 +1072,67 @@ Aturan penulisan:
     }
   );
 
-  // Sunat Cauter Registration (NIK duplicate check + Guardian consent + Minimal Quota trigger)
+  app.post('/api/health/register', (req, res) => {
+    const { gelombangId, nama, asalGampong, whatsapp } = req.body;
+    const wave = state.sunatWaves.find((item) => item.id === gelombangId);
+    if (!wave || wave.status === 'Selesai' || wave.tanggal < todayDate()) {
+      return res.status(409).json({ error: 'Jadwal cek kesehatan ini sudah tidak tersedia.' });
+    }
+    const name = String(nama || '').trim().slice(0, 100);
+    const village = String(asalGampong || '').trim().slice(0, 100);
+    const phone = String(whatsapp || '').replace(/[^\d]/g, '');
+    if (!name || !village || !/^\d{8,16}$/.test(phone)) {
+      return res.status(400).json({ error: 'Isi nama, asal gampong, dan nomor WhatsApp yang valid.' });
+    }
+    if (state.healthRegistrations.some((item) => item.gelombangId === gelombangId && item.whatsapp === phone &&
+        item.nama.toLowerCase() === name.toLowerCase())) {
+      return res.status(409).json({ error: 'Peserta ini sudah terdaftar untuk jadwal tersebut.' });
+    }
+    const id = `CK-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    state.healthRegistrations.unshift({ id, gelombangId, nama: name, asalGampong: village, whatsapp: phone });
+    saveState(state);
+    res.status(201).json({ id, tanggal: wave.tanggal, lokasi: wave.lokasi });
+  });
+
+  app.use('/api/sunat', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  app.get('/api/sunat/tickets', (req, res) => {
+    const owner = sunatReceiptHash(readSunatReceiptKey(req));
+    const tickets = owner ? state.sunatRegistrations
+      .filter((registration) => registration.browserReceiptHash === owner)
+      .map(toSunatReceipt) : [];
+    res.json({ tickets });
+  });
+
+  // Pendaftaran sunat terbuka untuk warga. Bukti pendaftaran dikaitkan dengan peramban yang mengirim formulir.
   app.post('/api/sunat/register', (req, res) => {
     const { gelombangId, namaAnak, usia, nikAnak, namaWali, noWaWali, asalGampong, persetujuanWali } = req.body;
     const wave = state.sunatWaves.find((w) => w.id === gelombangId);
     if (!wave) return res.status(404).json({ error: 'Gelombang sunat tidak ditemukan.' });
-    if (!persetujuanWali) {
+    if (wave.status === 'Jadwal Dikunci' || wave.status === 'Selesai') {
+      return res.status(409).json({ error: 'Gelombang ini sudah ditutup.' });
+    }
+    if (persetujuanWali !== true) {
       return res.status(400).json({ error: 'Centang persetujuan orang tua/wali wajib diisi.' });
     }
     const cleanNik = String(nikAnak || '').replace(/\s+/g, '');
-    if (cleanNik.length < 12) {
-      return res.status(400).json({ error: 'NIK anak minimal 12–16 digit.' });
+    if (!/^\d{16}$/.test(cleanNik)) {
+      return res.status(400).json({ error: 'NIK anak harus terdiri dari 16 digit angka.' });
+    }
+    const age = Number(usia);
+    if (!String(namaAnak || '').trim() || !String(namaWali || '').trim() ||
+        !String(noWaWali || '').trim() || !String(asalGampong || '').trim() ||
+        !Number.isInteger(age) || age < 4 || age > 15) {
+      return res.status(400).json({ error: 'Lengkapi data anak usia 4–15 tahun, wali, dan gampong asal.' });
     }
 
     const duplicate = state.sunatRegistrations.find((r) => r.nikAnak === cleanNik);
     if (duplicate) {
       return res.status(409).json({
-        error: `NIK ${maskNik(cleanNik)} sudah terdaftar pada gelombang aktif. Pendaftaran ganda ditolak otomatis.`,
+        error: 'NIK ini sudah terdaftar.',
       });
     }
 
@@ -1175,19 +1147,23 @@ Aturan penulisan:
       wave.status = 'Kuota Tercapai - Menunggu Bayar';
       state.sunatRegistrations
         .filter((r) => r.gelombangId === gelombangId && r.statusBayar === 'Menunggu Kuota')
+        .reverse()
         .forEach((r, idx) => {
           r.statusBayar = 'Tagihan Keluar';
+          r.kodeTiketWa = 'MENUNGGU-BAYAR';
           if (r.nomorAntre === 'Menunggu Kuota') {
             r.nomorAntre = `A-${String(idx + 1).padStart(2, '0')}`;
           }
         });
     }
 
-    const reg = {
-      id: `reg-${Date.now()}`,
+    const existingKey = readSunatReceiptKey(req);
+    const key = existingKey || crypto.randomBytes(32).toString('base64url');
+    const reg: SunatRegistration = {
+      id: `reg-${crypto.randomUUID()}`,
       gelombangId,
       namaAnak: String(namaAnak || '').trim(),
-      usia: Number(usia),
+      usia: age,
       nikAnak: cleanNik,
       namaWali: String(namaWali || '').trim(),
       noWaWali: String(noWaWali || '').trim(),
@@ -1197,27 +1173,32 @@ Aturan penulisan:
       nomorAntre: quotaMet ? `A-${String(nextCount).padStart(2, '0')}` : 'Menunggu Kuota',
       kodeTiketWa: quotaMet ? 'MENUNGGU-BAYAR' : 'BELUM-TERBIT',
       createdAt: todayDate(),
+      browserReceiptHash: sunatReceiptHash(key),
     };
 
     state.sunatRegistrations.unshift(reg);
-    appendAudit(reg.namaWali, 'Akun Warga', 'Pendaftaran Sunat Cauter', wave.nama, `Mendaftarkan ${reg.namaAnak} (NIK tervalidasi unik).`);
+    appendAudit(reg.namaWali, 'Warga', 'Pendaftaran Sunat Cauter', wave.nama, `Mendaftarkan ${reg.namaAnak} (NIK tervalidasi unik).`);
     saveState(state);
-    res.json({
-      state: sanitizePublicState(state),
-      registration: {
-        ...reg,
-        nikAnak: maskNik(reg.nikAnak),
-        noWaWali: maskPhone(reg.noWaWali),
-      },
+    res.cookie(SUNAT_COOKIE, key, {
+      path: '/api/sunat', httpOnly: true, secure: req.secure, sameSite: 'lax', maxAge: SUNAT_RECEIPT_TTL_MS,
     });
+    res.json({ state: visibleState(req), registration: toSunatReceipt(reg) });
   });
 
   app.post('/api/sunat/pay', (req, res) => {
     const { registrationId, metode } = req.body;
-    const reg = state.sunatRegistrations.find((r) => r.id === registrationId);
+    const owner = sunatReceiptHash(readSunatReceiptKey(req));
+    const reg = owner && state.sunatRegistrations.find((r) => r.id === registrationId && r.browserReceiptHash === owner);
     if (!reg) return res.status(404).json({ error: 'Pendaftaran tidak ditemukan.' });
     const wave = state.sunatWaves.find((w) => w.id === reg.gelombangId);
     if (!wave) return res.status(404).json({ error: 'Gelombang tidak ditemukan.' });
+    if (reg.statusBayar === 'Lunas') return res.json({ state: visibleState(req), registration: toSunatReceipt(reg) });
+    if (reg.statusBayar !== 'Tagihan Keluar') {
+      return res.status(409).json({ error: 'Tagihan baru dapat dibayar setelah kuota minimal tercapai.' });
+    }
+    if (metode !== 'QRIS' && metode !== 'Virtual Account') {
+      return res.status(400).json({ error: 'Pilih metode pembayaran yang tersedia.' });
+    }
 
     reg.statusBayar = 'Lunas';
     reg.kodeTiketWa = `WA-SNT-${Math.floor(100 + Math.random() * 900)}`;
@@ -1226,10 +1207,8 @@ Aturan penulisan:
       reg.nomorAntre = `A-${String(idx).padStart(2, '0')}`;
     }
 
-    const unpaidExist = state.sunatRegistrations.some(
-      (r) => r.gelombangId === wave.id && r.statusBayar !== 'Lunas'
-    );
-    if (!unpaidExist) {
+    const waveRegistrations = state.sunatRegistrations.filter((r) => r.gelombangId === wave.id);
+    if (waveRegistrations.length >= wave.kuotaMaksimal && waveRegistrations.every((r) => r.statusBayar === 'Lunas')) {
       wave.status = 'Jadwal Dikunci';
     }
 
@@ -1249,13 +1228,13 @@ Aturan penulisan:
 
     appendAudit(
       reg.namaWali,
-      'Akun Warga',
+      'Warga',
       'Pembayaran Sunat & Tiket WA Terbit',
       reg.kodeTiketWa,
       `Jadwal dikunci untuk ${reg.namaAnak}. Subsidi sponsor tercatat Rp ${subsidi.toLocaleString('id-ID')}.`
     );
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json({ state: visibleState(req), registration: toSunatReceipt(reg) });
   });
 
   app.post(
@@ -1300,6 +1279,12 @@ Aturan penulisan:
     const { beasiswaId, namaPelajar, asalGampong, kontakWa } = req.body;
     const bsw = state.scholarships.find((b) => b.id === beasiswaId);
     if (!bsw) return res.status(404).json({ error: 'Beasiswa tidak ditemukan.' });
+    if (bsw.tenggat < todayDate()) {
+      return res.status(409).json({ error: 'Tenggat pendampingan beasiswa ini sudah lewat.' });
+    }
+    if (![namaPelajar, asalGampong, kontakWa].every((value) => typeof value === 'string' && value.trim())) {
+      return res.status(400).json({ error: 'Lengkapi nama pelajar, gampong asal, dan nomor WhatsApp.' });
+    }
 
     state.scholarshipApplications.unshift({
       id: `app-bsw-${Date.now()}`,
@@ -1313,9 +1298,9 @@ Aturan penulisan:
       catatan: 'Pengajuan diterima sistem; pendamping dijadwalkan memeriksa kelengkapan berkas.',
       createdAt: todayDate(),
     });
-    appendAudit(String(namaPelajar), 'Akun Warga', 'Ajukan Pendampingan Beasiswa', bsw.nama, `Asal: ${asalGampong}`);
+    appendAudit(String(namaPelajar), 'Warga', 'Ajukan Pendampingan Beasiswa', bsw.nama, `Asal: ${asalGampong}`);
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json(visibleState(req));
   });
 
   app.post(
@@ -1357,23 +1342,34 @@ Aturan penulisan:
   );
 
   // Kalender Engine (Check & Add)
-  app.post('/api/calendar/check', (req, res) => {
+  app.get('/api/gampong/:id/agenda', (req, res) => {
+    const gampong = state.gampongs.find((item) => item.id === req.params.id);
+    if (!gampong) return res.status(404).json({ error: 'Gampong tidak ditemukan.' });
+    res.json({ events: agendaGampong(gampong.id).filter((event) => event.publik !== false).map(({ id, tanggal, judul, lokasi }) => ({
+      id, tanggal, judul, lokasi,
+    })) });
+  });
+
+  app.post('/api/calendar/check', currentGampongBody, (req, res) => {
     const { tanggal, gampongId } = req.body;
+    if (!validDate(tanggal)) return res.status(400).json({ error: 'Pilih tanggal yang valid.' });
     const result = checkCalendarConflicts(tanggal, gampongId);
     res.json(result);
   });
 
-  app.post('/api/calendar', (req, res) => {
-    const { tanggal, judul, kategori, gampongId, lokasi, catatan } = req.body;
+  app.post('/api/calendar', (req, res, next) => {
+    if (req.body?.kategori === 'Acara Gampong') return currentGampongBody(req, res, next);
+    return requireAdminAuth(['admin_induk', 'admin_program'])(req, res, next);
+  }, (req: AuthedRequest, res) => {
+    const { tanggal, judul, kategori, gampongId, lokasi, catatan, publik } = req.body;
+    if (!validDate(tanggal) || typeof judul !== 'string' || !judul.trim() ||
+        !['Hari Besar', 'Momen Sensitif', 'Agenda Yayasan', 'Acara Gampong'].includes(kategori)) {
+      return res.status(400).json({ error: 'Isi judul, tanggal, dan kategori agenda yang valid.' });
+    }
 
     // Non-'Acara Gampong' (Kalender Induk: Hari Besar / Momen Sensitif / Agenda Yayasan) requires Admin role
     if (kategori !== 'Acara Gampong') {
-      const session = verifyAdminToken(req.headers.authorization);
-      if (!session || !['admin_induk', 'admin_program'].includes(session.role)) {
-        return res.status(401).json({
-          error: 'Penetapan Kalender Induk (Hari Besar / Momen Sensitif) memerlukan otorisasi pengelola yayasan.',
-        });
-      }
+      const session = req.adminSession!;
       const gampong = state.gampongs.find((g) => g.id === gampongId);
       state.calendarEvents.push({
         id: `kal-${Date.now()}`,
@@ -1398,6 +1394,7 @@ Aturan penulisan:
     }
 
     const gampong = state.gampongs.find((g) => g.id === gampongId);
+    if (!gampong) return res.status(404).json({ error: 'Gampong tidak ditemukan.' });
     state.calendarEvents.push({
       id: `kal-${Date.now()}`,
       tanggal,
@@ -1407,33 +1404,64 @@ Aturan penulisan:
       gampongNama: gampong?.nama,
       lokasi: String(lokasi || ''),
       catatan: String(catatan || ''),
+      publik: publik === true,
     });
     state.calendarEvents.sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+    const byKeuchik = readSession(req)?.role === 'keuchik';
     appendAudit(
-      gampong?.operatorNama || 'Operator Gampong',
-      'Operator Gampong',
+      byKeuchik ? gampong.keuchikNama : gampong.operatorNama,
+      byKeuchik ? 'Keuchik' : 'Operator Gampong',
       'Tambah Agenda Kalender',
       String(judul),
       `Tanggal: ${tanggal}`
     );
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json(visibleState(req));
   });
 
   // Program Humanis
   app.post('/api/humanis/join', (req, res) => {
-    const { activityId, nama, peran, wa } = req.body;
+    const { activityId, nama, peran, wa, asalGampong } = req.body;
     const act = state.humanisActivities.find((a) => a.id === activityId);
     if (!act) return res.status(404).json({ error: 'Kegiatan tidak ditemukan.' });
-    act.pendaftar.push({ nama: String(nama || '').trim(), peran, wa: String(wa || '').trim() });
-    appendAudit(String(nama), 'Akun Warga', `Daftar Program Humanis (${peran})`, act.judul, `Pendaftaran tercatat.`);
+    const cleanGampong = String(asalGampong || '').trim();
+    const cleanName = String(nama || '').trim();
+    const cleanWa = String(wa || '').trim();
+    if (!cleanName || !cleanWa || !cleanGampong || (peran !== 'Relawan' && peran !== 'Penerima')) {
+      return res.status(400).json({ error: 'Lengkapi nama, WhatsApp, peran, dan asal gampong.' });
+    }
+    if (act.status !== 'Dibuka') return res.status(409).json({ error: 'Pendaftaran kegiatan ini sudah ditutup.' });
+    const sameRole = act.pendaftar.filter((p) => p.peran === peran);
+    if (sameRole.some((p) => p.wa.replace(/\D/g, '') === cleanWa.replace(/\D/g, '') &&
+        p.nama.toLocaleLowerCase('id-ID') === cleanName.toLocaleLowerCase('id-ID'))) {
+      return res.status(409).json({ error: 'Warga ini sudah terdaftar untuk peran tersebut.' });
+    }
+    if (sameRole.length >= (peran === 'Relawan' ? act.kuotaRelawan : act.kuotaPenerima)) {
+      return res.status(409).json({ error: 'Kuota untuk peran ini sudah penuh.' });
+    }
+    act.pendaftar.push({
+      nama: cleanName,
+      peran,
+      wa: cleanWa,
+      ...(cleanGampong ? { asalGampong: cleanGampong } : {}),
+    });
+    appendAudit(
+      String(nama),
+      'Warga',
+      `Daftar Program Humanis (${peran})`,
+      act.judul,
+      cleanGampong ? `Asal: ${cleanGampong}` : 'Pendaftaran tercatat.'
+    );
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json(visibleState(req));
   });
 
-  app.post('/api/humanis', (req, res) => {
+  app.post('/api/humanis', currentOperatorBody, (req, res) => {
     const { judul, penyelenggara, gampongId, sponsorId, tanggal, lokasi, kuotaRelawan, kuotaPenerima, deskripsi } = req.body;
     const sponsor = state.sponsors.find((s) => s.id === sponsorId) || state.sponsors[0];
+    if (!validDate(tanggal) || ![judul, penyelenggara, lokasi, deskripsi].every((value) => typeof value === 'string' && value.trim())) {
+      return res.status(400).json({ error: 'Lengkapi judul, penyelenggara, tanggal, lokasi, dan deskripsi kegiatan.' });
+    }
     state.humanisActivities.unshift({
       id: `hum-${Date.now()}`,
       judul,
@@ -1453,11 +1481,11 @@ Aturan penulisan:
     });
     appendAudit(penyelenggara, 'Gampong / Yayasan', 'Buka Kegiatan Humanis', judul, `Didanai oleh ${sponsor.nama}`);
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json(visibleState(req));
   });
 
   // BUMG Update & Add Product
-  app.post('/api/bumg/:gampongId/product', (req, res) => {
+  app.post('/api/bumg/:gampongId/product', requireGampongAuth((req) => req.params.gampongId, ['operator']), (req, res) => {
     const gampong = state.gampongs.find((g) => g.id === req.params.gampongId);
     if (!gampong) return res.status(404).json({ error: 'Gampong tidak ditemukan.' });
 
@@ -1483,11 +1511,11 @@ Aturan penulisan:
       nama ? `Tambah produk: ${nama}` : 'Ajukan pendampingan BUMG'
     );
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json(visibleState(req));
   });
 
   // Penyusunan Program Gampong (Program 5)
-  app.post('/api/program-plan', (req, res) => {
+  app.post('/api/program-plan', currentKeuchikBody, (req, res) => {
     const { gampongId, tahun, tahapAktif, hasilMusyawarah, prioritasRkpg, paguApbg, tanggalTarget, rekomendasiDipilih } = req.body;
     const existing = state.programPlans.find((p) => p.gampongId === gampongId);
     if (existing) {
@@ -1516,7 +1544,7 @@ Aturan penulisan:
     const gampong = state.gampongs.find((g) => g.id === gampongId);
     appendAudit(gampong?.keuchikNama || 'Perangkat Gampong', 'Keuchik', 'Simpan Penyusunan Program', gampong?.nama || gampongId, `Tahap ${tahapAktif}/6`);
     saveState(state);
-    res.json(sanitizePublicState(state));
+    res.json(visibleState(req));
   });
 
   // Owner Decisions Update (Admin Induk only, strict field whitelist)
@@ -1588,13 +1616,31 @@ Aturan penulisan:
     res.send(csv);
   });
 
-  if (process.env.NODE_ENV === 'production') {
-    const distPath = path.resolve(__dirname, 'dist');
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Layanan ini tidak ditemukan.' });
+  });
+  const apiErrorHandler: express.ErrorRequestHandler = (error, _req, res, _next) => {
+    if (error instanceof SyntaxError && 'status' in error && error.status === 400) {
+      res.status(400).json({ error: 'Data permintaan tidak valid.' });
+      return;
+    }
+    console.error('Gagal memproses permintaan API:', error);
+    res.status(500).json({ error: 'Permintaan gagal diproses. Silakan coba lagi.' });
+  };
+  app.use('/api', apiErrorHandler);
+
+  if (process.env.NODE_ENV === 'production' || process.argv.includes('--production')) {
+    const distPath = path.resolve(__dirname, process.env.PPSAC_DIST_DIR || 'dist');
+    app.use(
+      '/fonts',
+      express.static(path.join(distPath, 'fonts'), { maxAge: '1y', immutable: true })
+    );
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1602,8 +1648,8 @@ Aturan penulisan:
     app.use(vite.middlewares);
   }
 
-  const PORT = 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  const PORT = Number(process.env.PORT) || 5000;
+  app.listen(PORT, process.env.HOST || '0.0.0.0', () => {
     console.log(`Yayasan Pemuda Santri server listening on http://localhost:${PORT}`);
   });
 }

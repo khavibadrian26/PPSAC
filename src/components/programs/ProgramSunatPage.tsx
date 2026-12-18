@@ -1,30 +1,33 @@
 import { useState } from 'react';
 import { CheckCircle2, ShieldAlert, Stethoscope, Users } from 'lucide-react';
 import { IMAGE_PATHS } from '../../data/seedData.ts';
-import type { PlatformState, UserRole } from '../../types.ts';
-import { formatRupiah, formatTanggalId } from '../../utils/formatters.ts';
+import type { PlatformState } from '../../types.ts';
+import { findOpenSunatWave, formatRupiah, formatTanggalId, sunatParticipantCount } from '../../utils/formatters.ts';
+import { AcehBaratGampongPicker } from '../AcehBaratGampongPicker.tsx';
 import { EditorialImage } from '../EditorialImage.tsx';
+import { HealthRegistrationForm } from '../HealthRegistrationForm.tsx';
 
 interface Props {
   state: PlatformState;
   onStateUpdated: (next: PlatformState) => void;
-  onQuickAccess: (area: 'warga' | 'gampong', role: UserRole) => void;
+  onViewTickets: () => void;
 }
 
-export function ProgramSunatPage({ state, onStateUpdated, onQuickAccess }: Props) {
-  const [selectedWaveId, setSelectedWaveId] = useState(state.sunatWaves[0]?.id || 'snt-1');
+export function ProgramSunatPage({ state, onStateUpdated, onViewTickets }: Props) {
+  const activeWave = findOpenSunatWave(state);
   const [namaAnak, setNamaAnak] = useState('');
   const [usia, setUsia] = useState('9');
   const [nikAnak, setNikAnak] = useState('');
   const [namaWali, setNamaWali] = useState('');
   const [noWaWali, setNoWaWali] = useState('');
-  const [asalGampong, setAsalGampong] = useState(state.gampongs[0]?.nama || 'Gampong Suak Ribee');
+  const [asalGampong, setAsalGampong] = useState('');
   const [persetujuanWali, setPersetujuanWali] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function handleDirectRegister(e: React.FormEvent) {
     e.preventDefault();
+    if (!activeWave) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -32,7 +35,7 @@ export function ProgramSunatPage({ state, onStateUpdated, onQuickAccess }: Props
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          gelombangId: selectedWaveId,
+          gelombangId: activeWave.id,
           namaAnak,
           usia: Number(usia),
           nikAnak,
@@ -49,15 +52,18 @@ export function ProgramSunatPage({ state, onStateUpdated, onQuickAccess }: Props
         onStateUpdated(data.state);
         setNamaAnak('');
         setNikAnak('');
+        setAsalGampong('');
         setPersetujuanWali(false);
         setFeedback({
           type: 'ok',
           text:
             data.registration.statusBayar === 'Tagihan Keluar'
-              ? `Anak terdaftar (Antre ${data.registration.nomorAntre}). Karena kuota minimal gelombang sudah tercapai, tagihan Rp 500.000 telah diterbitkan di Akun Warga.`
+              ? `Anak terdaftar (Antre ${data.registration.nomorAntre}). Tagihan tersedia di halaman Pendaftaran Program Warga.`
               : `Anak terdaftar. Tagihan Rp 500.000 baru akan diterbitkan setelah kuota minimal gelombang tercapai.`,
         });
       }
+    } catch {
+      setFeedback({ type: 'err', text: 'Gagal mengirim pendaftaran. Periksa koneksi dan coba lagi.' });
     } finally {
       setBusy(false);
     }
@@ -66,41 +72,41 @@ export function ProgramSunatPage({ state, onStateUpdated, onQuickAccess }: Props
   return (
     <div className="space-y-12">
       {/* Clinical-Warm Split Hero */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch bg-white border border-stone-200 rounded-xl p-6 sm:p-8">
         <div className="lg:col-span-6 flex flex-col justify-between space-y-6">
           <div>
-            <div className="text-xs font-mono text-[#14532D] uppercase tracking-wider">
-              Program 02 · Layanan Kesehatan & Sunat Cauter
+            <div className="type-eyebrow text-[#14532D]">
+              <span className="font-mono">Program 02</span> · Layanan Kesehatan & Sunat Cauter
             </div>
-            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-stone-900 mt-2 leading-tight">
+            <h1 className="type-page-title text-stone-900 mt-2">
               Sunat Cauter Kolektif Tanpa Beban Penuh & Cek Kesehatan Warga
             </h1>
-            <p className="text-sm text-stone-600 mt-3 leading-relaxed">
+            <p className="type-body text-stone-600 mt-3">
               Tagihan Rp 500.000 hanya diterbitkan setelah kuota minimal gelombang tercapai sehingga nyaris tidak ada pengembalian dana. Sisa biaya medis ditanggung yayasan dan sponsor secara tercatat.
             </p>
           </div>
 
           {/* Transparent Subsidy Breakdown Bar */}
           <div className="p-4 rounded-xl bg-[#FAF8F4] border border-stone-200 space-y-3">
-            <div className="text-xs font-semibold text-stone-900">
+            <div className="type-label text-stone-900">
               Skema Pembiayaan Transparan per Anak
             </div>
             <div className="w-full h-3 rounded-full overflow-hidden flex bg-stone-200">
               <div className="bg-[#14532D] h-full" style={{ width: '59%' }} />
               <div className="bg-amber-600 h-full" style={{ width: '41%' }} />
             </div>
-            <div className="grid grid-cols-3 gap-2 text-xs font-mono">
+            <div className="grid grid-cols-3 gap-2">
               <div>
-                <div className="text-stone-500 font-sans">Biaya Riil Medis</div>
-                <div className="font-semibold text-stone-900">Rp 850.000</div>
+                <div className="type-caption text-stone-600">Biaya Riil Medis</div>
+                <div className="technical-text font-medium text-stone-900 mt-0.5">Rp 850.000</div>
               </div>
               <div>
-                <div className="text-stone-500 font-sans">Iuran Orang Tua</div>
-                <div className="font-semibold text-[#14532D]">Rp 500.000</div>
+                <div className="type-caption text-stone-600">Iuran Orang Tua</div>
+                <div className="technical-text font-medium text-[#14532D] mt-0.5">Rp 500.000</div>
               </div>
               <div>
-                <div className="text-stone-500 font-sans">Subsidi Sponsor</div>
-                <div className="font-semibold text-amber-800">Rp 350.000</div>
+                <div className="type-caption text-stone-600">Subsidi Sponsor</div>
+                <div className="technical-text font-medium text-amber-800 mt-0.5">Rp 350.000</div>
               </div>
             </div>
           </div>
@@ -120,49 +126,44 @@ export function ProgramSunatPage({ state, onStateUpdated, onQuickAccess }: Props
       {/* Active Waves & Direct Registration Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-7 space-y-5">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-2xl font-semibold text-stone-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="type-section-title text-stone-900">
               Pemantau Kuota Gelombang Aktif
             </h2>
             <button
               type="button"
-              onClick={() => onQuickAccess('warga', 'warga')}
-              className="text-xs font-semibold text-[#14532D] hover:underline cursor-pointer"
+              onClick={onViewTickets}
+              className="text-sm font-medium text-[#14532D] hover:underline cursor-pointer"
             >
-              Lihat Tiket & Bayar di Akun Warga →
+              Lihat Tiket Pendaftaran →
             </button>
           </div>
 
           <div className="space-y-4">
             {state.sunatWaves.map((w) => {
-              const count = state.sunatRegistrations.filter((r) => r.gelombangId === w.id).length;
+              const count = sunatParticipantCount(state, w.id);
               const pct = Math.min(100, Math.round((count / w.kuotaMaksimal) * 100));
               const minReached = count >= w.kuotaMinimal;
               return (
                 <div
                   key={w.id}
-                  onClick={() => setSelectedWaveId(w.id)}
-                  className={`p-5 rounded-xl border transition-colors cursor-pointer ${
-                    selectedWaveId === w.id
-                      ? 'bg-white border-[#14532D]'
-                      : 'bg-white border-stone-200 hover:border-stone-400'
-                  }`}
+                  className="p-5 rounded-xl border border-stone-200 bg-white"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-mono text-stone-500">{formatTanggalId(w.tanggal)}</span>
-                    <span className={`font-semibold ${minReached ? 'text-[#14532D]' : 'text-amber-700'}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 type-caption">
+                    <span className="technical-text text-stone-600">{formatTanggalId(w.tanggal)}</span>
+                    <span className={`font-medium ${minReached ? 'text-[#14532D]' : 'text-amber-700'}`}>
                       {w.status}
                     </span>
                   </div>
-                  <h3 className="font-display text-xl font-semibold text-stone-900 mt-1">{w.nama}</h3>
-                  <p className="text-xs text-stone-600 mt-1">
+                  <h3 className="type-card-title text-stone-900 mt-1.5">{w.nama}</h3>
+                  <p className="type-body-sm text-stone-600 mt-1">
                     {w.lokasi} · Sponsor: <span className="font-medium text-stone-800">{w.sponsorNama}</span>
                   </p>
                   <div className="mt-4 space-y-1.5">
                     <div className="w-full h-2.5 bg-stone-100 rounded-full overflow-hidden">
                       <div className="h-full bg-[#14532D]" style={{ width: `${pct}%` }} />
                     </div>
-                    <div className="flex justify-between text-xs font-mono text-stone-600">
+                    <div className="flex justify-between technical-text text-stone-600">
                       <span>{count} anak terdaftar</span>
                       <span>
                         Min {w.kuotaMinimal} / Maks {w.kuotaMaksimal} anak
@@ -175,74 +176,66 @@ export function ProgramSunatPage({ state, onStateUpdated, onQuickAccess }: Props
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
-            <div className="p-4 bg-white border border-stone-200 rounded-xl text-xs space-y-1">
-              <Stethoscope className="w-4 h-4 text-[#14532D]" />
-              <div className="font-semibold text-stone-900">Metode Cauter Modern</div>
-              <div className="text-stone-600">Ditangani tim medis mitra bersertifikat dan alat steril sekali pakai.</div>
+            <div className="p-4 bg-white border border-stone-200 rounded-xl space-y-1.5">
+              <Stethoscope className="w-4 h-4 text-[#14532D]" strokeWidth={1.75} />
+              <div className="type-card-title text-stone-900">Metode Cauter Modern</div>
+              <div className="type-body-sm text-stone-600">Ditangani tim medis mitra bersertifikat dan alat steril sekali pakai.</div>
             </div>
-            <div className="p-4 bg-white border border-stone-200 rounded-xl text-xs space-y-1">
-              <ShieldAlert className="w-4 h-4 text-[#14532D]" />
-              <div className="font-semibold text-stone-900">Cek NIK Anti-Ganda</div>
-              <div className="text-stone-600">NIK anak divalidasi otomatis agar kuota subsidi tepat sasaran.</div>
+            <div className="p-4 bg-white border border-stone-200 rounded-xl space-y-1.5">
+              <ShieldAlert className="w-4 h-4 text-[#14532D]" strokeWidth={1.75} />
+              <div className="type-card-title text-stone-900">Cek NIK Anti-Ganda</div>
+              <div className="type-body-sm text-stone-600">NIK anak divalidasi otomatis agar kuota subsidi tepat sasaran.</div>
             </div>
-            <div className="p-4 bg-white border border-stone-200 rounded-xl text-xs space-y-1">
-              <Users className="w-4 h-4 text-[#14532D]" />
-              <div className="font-semibold text-stone-900">Tiket Antre WhatsApp</div>
-              <div className="text-stone-600">Jadwal terkunci otomatis dan kode antre dikirim ke WA wali.</div>
+            <div className="p-4 bg-white border border-stone-200 rounded-xl space-y-1.5">
+              <Users className="w-4 h-4 text-[#14532D]" strokeWidth={1.75} />
+              <div className="type-card-title text-stone-900">Tiket Antre WhatsApp</div>
+              <div className="type-body-sm text-stone-600">Jadwal terkunci otomatis dan kode antre dikirim ke WA wali.</div>
             </div>
           </div>
         </div>
 
         {/* Inline Registration Card */}
         <div className="lg:col-span-5 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-          <h2 className="font-display text-xl font-semibold text-stone-900">
+          <h2 className="type-modal-title text-stone-900">
             Daftarkan Anak Langsung di Sini
           </h2>
-          <p className="text-xs text-stone-600">
-            Pilih gelombang di sebelah kiri atau dari daftar di bawah, lalu isi data anak dan centang persetujuan wali.
+          <p className="type-body-sm text-stone-600">
+            Isi asal gampong, data anak, dan centang persetujuan wali. Sistem menempatkan peserta ke gelombang aktif secara otomatis.
           </p>
 
           {feedback && (
             <div
-              className={`p-3.5 rounded-lg text-xs border flex items-start gap-2 ${
+              className={`p-3.5 rounded-lg text-sm border flex items-start gap-2 ${
                 feedback.type === 'ok'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                   : 'bg-red-50 border-red-200 text-red-900'
               }`}
             >
-              {feedback.type === 'ok' && <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />}
+              {feedback.type === 'ok' && <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />}
               <span>{feedback.text}</span>
             </div>
           )}
 
-          <form onSubmit={handleDirectRegister} className="space-y-3 text-xs">
-            <div>
-              <label className="block font-medium text-stone-700 mb-1">Gelombang Tujuan</label>
-              <select
-                value={selectedWaveId}
-                onChange={(e) => setSelectedWaveId(e.target.value)}
-                className="w-full px-3 py-2 bg-[#FAF8F4] border border-stone-300 rounded-lg"
-              >
-                {state.sunatWaves.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.nama} ({formatTanggalId(w.tanggal)})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="grid grid-cols-3 gap-2">
+          <form onSubmit={handleDirectRegister} className="space-y-3.5">
+            <AcehBaratGampongPicker
+              idPrefix="prog-sunat"
+              value={asalGampong}
+              onChange={setAsalGampong}
+              required
+            />
+            <div className="grid grid-cols-3 gap-2.5">
               <div className="col-span-2">
-                <label className="block font-medium text-stone-700 mb-1">Nama Anak</label>
+                <label className="block type-label text-stone-700 mb-1">Nama Anak</label>
                 <input
                   type="text"
                   required
                   value={namaAnak}
                   onChange={(e) => setNamaAnak(e.target.value)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                  className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                 />
               </div>
               <div>
-                <label className="block font-medium text-stone-700 mb-1">Usia</label>
+                <label className="block type-label text-stone-700 mb-1">Usia</label>
                 <input
                   type="number"
                   min={4}
@@ -250,76 +243,63 @@ export function ProgramSunatPage({ state, onStateUpdated, onQuickAccess }: Props
                   required
                   value={usia}
                   onChange={(e) => setUsia(e.target.value)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                 />
               </div>
             </div>
             <div>
-              <label className="block font-medium text-stone-700 mb-1">NIK Anak (Dicek Anti-Ganda)</label>
+              <label className="block type-label text-stone-700 mb-1">NIK Anak (Dicek Anti-Ganda)</label>
               <input
                 type="text"
                 required
                 value={nikAnak}
                 onChange={(e) => setNikAnak(e.target.value)}
                 placeholder="110501xxxxxxxxxx"
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label className="block font-medium text-stone-700 mb-1">Nama Wali</label>
+                <label className="block type-label text-stone-700 mb-1">Nama Wali</label>
                 <input
                   type="text"
                   required
                   value={namaWali}
                   onChange={(e) => setNamaWali(e.target.value)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                  className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg"
                 />
               </div>
               <div>
-                <label className="block font-medium text-stone-700 mb-1">WhatsApp Wali</label>
+                <label className="block type-label text-stone-700 mb-1">WhatsApp Wali</label>
                 <input
                   type="text"
                   required
                   value={noWaWali}
                   onChange={(e) => setNoWaWali(e.target.value)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg font-mono tabular-nums"
                 />
               </div>
             </div>
-            <div>
-              <label className="block font-medium text-stone-700 mb-1">Asal Gampong</label>
-              <select
-                value={asalGampong}
-                onChange={(e) => setAsalGampong(e.target.value)}
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg"
-              >
-                {state.gampongs.map((g) => (
-                  <option key={g.id} value={g.nama}>
-                    {g.nama}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <label className="flex items-start gap-2 pt-1 text-stone-700 cursor-pointer">
+            <label className="flex items-start gap-2.5 pt-1 type-body-sm text-stone-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={persetujuanWali}
                 onChange={(e) => setPersetujuanWali(e.target.checked)}
-                className="mt-0.5"
+                className="mt-1"
               />
               <span>Saya selaku orang tua/wali sah menyetujui tindakan medis dan penggunaan data terbatas tim medis.</span>
             </label>
             <button
               type="submit"
-              disabled={busy}
-              className="w-full py-2.5 font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+              disabled={busy || !activeWave}
+              className="w-full py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
             >
               {busy ? 'Memproses...' : `Daftar (${formatRupiah(500000)} saat kuota terpenuhi)`}
             </button>
           </form>
         </div>
       </section>
+      <HealthRegistrationForm waves={state.sunatWaves} />
     </div>
   );
 }

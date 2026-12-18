@@ -1,4 +1,4 @@
-import type { Gampong } from '../types.ts';
+import type { Gampong, PlatformState } from '../types.ts';
 
 export function formatRupiah(amount: number): string {
   return new Intl.NumberFormat('id-ID', {
@@ -39,6 +39,18 @@ export function calculateProfileCompleteness(g: Gampong): number {
 }
 
 export function isPastDeadline(tenggat: string): boolean {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
   return tenggat < today;
+}
+
+export function findOpenSunatWave(state: PlatformState) {
+  return state.sunatWaves.find((wave) =>
+    (wave.status === 'Terbuka' || wave.status === 'Kuota Tercapai - Menunggu Bayar') &&
+    sunatParticipantCount(state, wave.id) < wave.kuotaMaksimal,
+  );
+}
+
+export function sunatParticipantCount(state: PlatformState, waveId: string): number {
+  if (state.publicStats) return state.publicStats.sunat[waveId] ?? 0;
+  return state.sunatRegistrations.filter((item) => item.gelombangId === waveId).length;
 }

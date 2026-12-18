@@ -1,28 +1,33 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, ExternalLink, HeartHandshake, Stethoscope, GraduationCap } from 'lucide-react';
-import type { PlatformState } from '../types.ts';
-import { formatRupiah, formatTanggalId, isPastDeadline } from '../utils/formatters.ts';
+import type { PlatformState, SunatReceipt, WargaService } from '../types.ts';
+import { findOpenSunatWave, formatRupiah, formatTanggalId, isPastDeadline, sunatParticipantCount } from '../utils/formatters.ts';
+import { AcehBaratGampongPicker } from './AcehBaratGampongPicker.tsx';
+import { HealthRegistrationForm } from './HealthRegistrationForm.tsx';
 
 interface WargaPortalProps {
   state: PlatformState;
+  initialService?: string | null;
   onStateUpdated: (next: PlatformState) => void;
 }
 
-type WargaTab = 'sunat' | 'beasiswa' | 'humanis';
+export function WargaPortal({ state, initialService, onStateUpdated }: WargaPortalProps) {
+  const [tab, setTab] = useState<WargaService>(() => (
+    initialService === 'kesehatan' || initialService === 'beasiswa' || initialService === 'humanis' ? initialService : 'sunat'
+  ));
 
-export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
-  const [tab, setTab] = useState<WargaTab>('sunat');
-
-  // Sunat state
-  const [selectedWaveId, setSelectedWaveId] = useState(state.sunatWaves[0]?.id || 'snt-1');
+  // Sunat state (gelombang aktif dipilih otomatis oleh sistem)
+  const activeWave = findOpenSunatWave(state);
   const [namaAnak, setNamaAnak] = useState('');
   const [usia, setUsia] = useState('9');
   const [nikAnak, setNikAnak] = useState('');
   const [namaWali, setNamaWali] = useState('');
   const [noWaWali, setNoWaWali] = useState('');
-  const [asalGampong, setAsalGampong] = useState(state.gampongs[0]?.nama || 'Gampong Suak Ribee');
+  const [asalGampong, setAsalGampong] = useState('');
   const [persetujuanWali, setPersetujuanWali] = useState(false);
   const [sunatMessage, setSunatMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [tickets, setTickets] = useState<SunatReceipt[]>([]);
+  const [ticketError, setTicketError] = useState('');
   const [busy, setBusy] = useState(false);
 
   // Beasiswa state
@@ -30,7 +35,7 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
   const [showArchived, setShowArchived] = useState(false);
   const [selectedBeasiswaId, setSelectedBeasiswaId] = useState(state.scholarships[0]?.id || 'bsw-1');
   const [namaPelajar, setNamaPelajar] = useState('');
-  const [asalPelajar, setAsalPelajar] = useState(state.gampongs[0]?.nama || 'Gampong Suak Ribee');
+  const [asalPelajar, setAsalPelajar] = useState('');
   const [waPelajar, setWaPelajar] = useState('');
   const [bswMessage, setBswMessage] = useState<string | null>(null);
 
@@ -39,17 +44,39 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
     activityId: string;
     nama: string;
     peran: 'Relawan' | 'Penerima';
+    asalGampong: string;
     wa: string;
   }>({
     activityId: state.humanisActivities[0]?.id || 'hum-1',
     nama: '',
     peran: 'Relawan',
+    asalGampong: '',
     wa: '',
   });
   const [humMessage, setHumMessage] = useState<string | null>(null);
 
+  const refreshTickets = useCallback(async (signal?: AbortSignal) => {
+    setTicketError('');
+    try {
+      const res = await fetch('/api/sunat/tickets', { signal });
+      if (!res.ok) throw new Error();
+      const data = await res.json() as { tickets: SunatReceipt[] };
+      if (!signal?.aborted) setTickets(data.tickets);
+    } catch {
+      if (!signal?.aborted) setTicketError('Tiket gagal dimuat. Coba perbarui status.');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'sunat') return;
+    const controller = new AbortController();
+    void refreshTickets(controller.signal);
+    return () => controller.abort();
+  }, [tab, refreshTickets]);
+
   async function handleSunatSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!activeWave) return;
     setSunatMessage(null);
     setBusy(true);
     try {
@@ -57,7 +84,7 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          gelombangId: selectedWaveId,
+          gelombangId: activeWave.id,
           namaAnak,
           usia: Number(usia),
           nikAnak,
@@ -72,8 +99,11 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
         setSunatMessage({ type: 'err', text: data.error || 'Pendaftaran gagal.' });
       } else {
         onStateUpdated(data.state);
+        setTickets((items) => [data.registration, ...items.filter((item) => item.id !== data.registration.id)]);
+        void refreshTickets();
         setNamaAnak('');
         setNikAnak('');
+        setAsalGampong('');
         setPersetujuanWali(false);
         setSunatMessage({
           type: 'ok',
@@ -83,6 +113,8 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
               : `Terdaftar! Menunggu kuota minimal gelombang tercapai sebelum tagihan diterbitkan.`,
         });
       }
+    } catch {
+      setSunatMessage({ type: 'err', text: 'Gagal mengirim pendaftaran. Periksa koneksi dan coba lagi.' });
     } finally {
       setBusy(false);
     }
@@ -98,12 +130,17 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
       });
       const data = await res.json();
       if (res.ok) {
-        onStateUpdated(data);
+        onStateUpdated(data.state);
+        setTickets((items) => items.map((item) => item.id === registrationId ? data.registration : item));
         setSunatMessage({
           type: 'ok',
-          text: 'Pembayaran lunas tercatat otomatis. Jadwal dikunci dan tiket antrean telah dikirim ke WhatsApp wali.',
+          text: 'Pembayaran simulasi tercatat. Kode tiket tersedia di daftar antrean.',
         });
+      } else {
+        setSunatMessage({ type: 'err', text: data.error || 'Pembayaran gagal.' });
       }
+    } catch {
+      setSunatMessage({ type: 'err', text: 'Gagal menghubungi layanan pembayaran. Silakan coba lagi.' });
     } finally {
       setBusy(false);
     }
@@ -128,9 +165,14 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
       if (res.ok) {
         onStateUpdated(data);
         setNamaPelajar('');
+        setAsalPelajar('');
         setWaPelajar('');
         setBswMessage('Pengajuan pendampingan berkas dikirim. Pendamping ditugaskan untuk memeriksa dokumen Anda.');
+      } else {
+        setBswMessage(data.error || 'Pengajuan gagal.');
       }
+    } catch {
+      setBswMessage('Gagal mengirim pengajuan. Periksa koneksi dan coba lagi.');
     } finally {
       setBusy(false);
     }
@@ -149,9 +191,13 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
       const data = await res.json();
       if (res.ok) {
         onStateUpdated(data);
-        setHumanisForm((prev) => ({ ...prev, nama: '', wa: '' }));
+        setHumanisForm((prev) => ({ ...prev, nama: '', asalGampong: '', wa: '' }));
         setHumMessage(`Pendaftaran sebagai ${humanisForm.peran} berhasil dicatat.`);
+      } else {
+        setHumMessage(data.error || 'Pendaftaran gagal.');
       }
+    } catch {
+      setHumMessage('Gagal mengirim pendaftaran. Periksa koneksi dan coba lagi.');
     } finally {
       setBusy(false);
     }
@@ -169,64 +215,75 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
       {/* Header & Workspace Switcher */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-stone-200 pb-6">
         <div>
-          <p className="text-xs uppercase tracking-widest text-stone-500">
-            Akun Warga · Orang Tua, Pelajar & Relawan
+          <p className="type-eyebrow text-[#14532D]">
+            Kabupaten Aceh Barat
           </p>
-          <h1 className="font-display text-3xl font-semibold text-stone-900 mt-1.5">
-            Portal Layanan Warga
+          <h1 className="type-page-title text-stone-900 mt-1.5">
+            Pendaftaran Program Warga
           </h1>
         </div>
         <div className="flex items-center gap-1 p-1 bg-stone-200/70 rounded-lg overflow-x-auto">
           <button
             type="button"
             onClick={() => setTab('sunat')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-md whitespace-nowrap cursor-pointer ${
               tab === 'sunat' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
             }`}
           >
-            <Stethoscope className="w-4 h-4" />
-            Tiket Sunat & Cek Kesehatan
+            <Stethoscope className="w-4 h-4" strokeWidth={1.75} />
+            Tiket Sunat
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('kesehatan')}
+            className={`px-3.5 py-2 text-sm font-medium rounded-md whitespace-nowrap cursor-pointer ${
+              tab === 'kesehatan' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            Cek Kesehatan
           </button>
           <button
             type="button"
             onClick={() => setTab('beasiswa')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-md whitespace-nowrap cursor-pointer ${
               tab === 'beasiswa' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
             }`}
           >
-            <GraduationCap className="w-4 h-4" />
+            <GraduationCap className="w-4 h-4" strokeWidth={1.75} />
             Pendampingan Beasiswa
           </button>
           <button
             type="button"
             onClick={() => setTab('humanis')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-md whitespace-nowrap cursor-pointer ${
               tab === 'humanis' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
             }`}
           >
-            <HeartHandshake className="w-4 h-4" />
+            <HeartHandshake className="w-4 h-4" strokeWidth={1.75} />
             Kegiatan Humanis
           </button>
         </div>
       </div>
 
       {/* TAB 1: SUNAT & CEK KESEHATAN */}
+      {tab === 'kesehatan' && <HealthRegistrationForm waves={state.sunatWaves} />}
+
       {tab === 'sunat' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           {/* Form Daftar Anak */}
           <div className="lg:col-span-5 bg-white border border-stone-200 rounded-xl p-6 space-y-5">
             <div>
-              <h2 className="font-display text-xl font-semibold text-stone-900">
+              <h2 className="type-modal-title text-stone-900">
                 Pendaftaran Sunat Cauter Anak
               </h2>
-              <p className="text-xs text-stone-600 mt-1 leading-relaxed">
-                NIK anak diperiksa otomatis agar tidak ada pendaftaran ganda. Tagihan Rp 500.000 baru diterbitkan setelah kuota minimal gelombang tercapai; selisih biaya ditanggung sponsor yayasan.
+              <p className="type-body-sm text-stone-600 mt-1.5">
+                NIK anak diperiksa otomatis agar tidak ada pendaftaran ganda. Pendaftaran langsung masuk ke gelombang aktif berikutnya; tagihan Rp 500.000 baru diterbitkan setelah kuota minimal tercapai.
               </p>
             </div>
 
             {sunatMessage && (
               <div
-                className={`p-3.5 rounded-lg text-xs border ${
+                className={`p-3.5 rounded-lg text-sm border ${
                   sunatMessage.type === 'ok'
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                     : 'bg-red-50 border-red-200 text-red-900'
@@ -236,39 +293,28 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
               </div>
             )}
 
-            <form onSubmit={handleSunatSubmit} className="space-y-3.5 text-sm">
-              <div>
-                <label className="block text-xs font-medium text-stone-700 mb-1">Pilih Gelombang</label>
-                <select
-                  value={selectedWaveId}
-                  onChange={(e) => setSelectedWaveId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-[#FAF8F4] border border-stone-300 rounded-lg"
-                >
-                  {state.sunatWaves.map((w) => {
-                    const count = state.sunatRegistrations.filter((r) => r.gelombangId === w.id).length;
-                    return (
-                      <option key={w.id} value={w.id}>
-                        {w.nama} ({count}/{w.kuotaMinimal} min · {w.status})
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
+            <form onSubmit={handleSunatSubmit} className="space-y-4">
+              <AcehBaratGampongPicker
+                idPrefix="warga-sunat"
+                value={asalGampong}
+                onChange={setAsalGampong}
+                required
+              />
 
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2">
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Nama Lengkap Anak</label>
+                  <label className="block type-label text-stone-700 mb-1">Nama Lengkap Anak</label>
                   <input
                     type="text"
                     required
                     value={namaAnak}
                     onChange={(e) => setNamaAnak(e.target.value)}
                     placeholder="Contoh: Teuku Alif"
-                    className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Usia (Thn)</label>
+                  <label className="block type-label text-stone-700 mb-1">Usia (Thn)</label>
                   <input
                     type="number"
                     min={4}
@@ -276,68 +322,53 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
                     required
                     value={usia}
                     onChange={(e) => setUsia(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg font-mono"
+                    className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg font-mono tabular-nums"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-stone-700 mb-1">NIK Anak (16 digit)</label>
+                <label className="block type-label text-stone-700 mb-1">NIK Anak (16 digit)</label>
                 <input
                   type="text"
                   required
                   value={nikAnak}
                   onChange={(e) => setNikAnak(e.target.value)}
                   placeholder="110501xxxxxxxxxx"
-                  className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg font-mono"
+                  className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg font-mono tabular-nums"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Nama Orang Tua / Wali</label>
+                  <label className="block type-label text-stone-700 mb-1">Nama Orang Tua / Wali</label>
                   <input
                     type="text"
                     required
                     value={namaWali}
                     onChange={(e) => setNamaWali(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Nomor WhatsApp</label>
+                  <label className="block type-label text-stone-700 mb-1">Nomor WhatsApp</label>
                   <input
                     type="text"
                     required
                     value={noWaWali}
                     onChange={(e) => setNoWaWali(e.target.value)}
                     placeholder="0812xxxxxxxx"
-                    className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg font-mono"
+                    className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg font-mono tabular-nums"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-stone-700 mb-1">Asal Gampong</label>
-                <select
-                  value={asalGampong}
-                  onChange={(e) => setAsalGampong(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg"
-                >
-                  {state.gampongs.map((g) => (
-                    <option key={g.id} value={g.nama}>
-                      {g.nama}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <label className="flex items-start gap-2.5 pt-1 text-xs text-stone-700 cursor-pointer">
+              <label className="flex items-start gap-2.5 pt-1 type-body-sm text-stone-700 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={persetujuanWali}
                   onChange={(e) => setPersetujuanWali(e.target.checked)}
-                  className="mt-0.5 rounded border-stone-300 text-[#14532D] focus:ring-[#14532D]"
+                  className="mt-1 rounded border-stone-300 text-[#14532D] focus:ring-[#14532D]"
                 />
                 <span>
                   Saya selaku orang tua/wali sah menyetujui tindakan medis sunat cauter dan pengelolaan data peserta secara terbatas oleh tim medis yayasan.
@@ -346,8 +377,8 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
 
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] disabled:opacity-50 cursor-pointer"
+                disabled={busy || !activeWave}
+                className="w-full py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] disabled:opacity-50 transition-colors cursor-pointer"
               >
                 {busy ? 'Memeriksa NIK & Kuota...' : 'Daftarkan Anak'}
               </button>
@@ -358,24 +389,25 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
           <div className="lg:col-span-7 space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {state.sunatWaves.map((w) => {
-                const count = state.sunatRegistrations.filter((r) => r.gelombangId === w.id).length;
+                const count = sunatParticipantCount(state, w.id);
                 const pct = Math.min(100, Math.round((count / w.kuotaMinimal) * 100));
                 return (
                   <div key={w.id} className="bg-white border border-stone-200 rounded-xl p-5 space-y-2.5">
-                    <div className="text-xs text-stone-500">
-                      {formatTanggalId(w.tanggal)} · {w.status}
+                    <div className="type-caption text-stone-600">
+                      <span className="technical-text text-stone-600">{formatTanggalId(w.tanggal)}</span> · {w.status}
                     </div>
-                    <h3 className="font-semibold text-stone-900">{w.nama}</h3>
-                    <div className="text-xs text-stone-600">{w.lokasi}</div>
+                    <h3 className="type-card-title text-stone-900">{w.nama}</h3>
+                    <div className="text-sm text-stone-600">{w.lokasi}</div>
                     <div className="w-full h-2 bg-stone-100 rounded-full overflow-hidden">
                       <div className="h-full bg-[#14532D]" style={{ width: `${pct}%` }} />
                     </div>
-                    <div className="flex justify-between text-xs font-mono text-stone-700">
+                    <div className="flex justify-between technical-text text-stone-700">
                       <span>Terisi: {count}/{w.kuotaMaksimal}</span>
                       <span>Min: {w.kuotaMinimal}</span>
                     </div>
-                    <div className="text-[11px] text-stone-500 pt-1 border-t border-stone-100">
-                      Biaya riil {formatRupiah(w.biayaRiilPerAnak)} · Iuran warga {formatRupiah(w.iuranWarga)} · Sisa disubsidi {w.sponsorNama}
+                    <div className="type-caption text-stone-600 pt-2 border-t border-stone-100">
+                      Biaya riil <span className="font-mono">{formatRupiah(w.biayaRiilPerAnak)}</span> · Iuran warga{' '}
+                      <span className="font-mono">{formatRupiah(w.iuranWarga)}</span> · Sisa disubsidi {w.sponsorNama}
                     </div>
                   </div>
                 );
@@ -383,35 +415,37 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
             </div>
 
             <div className="bg-white border border-stone-200 rounded-xl overflow-hidden">
-              <div className="p-5 border-b border-stone-200 flex items-center justify-between">
-                <h3 className="font-display text-lg font-semibold text-stone-900">
-                  Tiket Sunat & Antrean Warga
+              <div className="p-5 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="type-modal-title text-stone-900">
+                  Tiket Pendaftaran Sunat
                 </h3>
-                <span className="text-xs font-mono text-stone-500">
-                  {state.sunatRegistrations.length} peserta tercatat
-                </span>
+                <button type="button" onClick={() => void refreshTickets()} className="text-sm font-medium text-[#14532D] hover:underline">
+                  Perbarui status
+                </button>
               </div>
               <div className="divide-y divide-stone-100">
-                {state.sunatRegistrations.slice(0, 5).map((r) => (
+                {ticketError && <p role="alert" className="p-4 text-sm text-red-700">{ticketError}</p>}
+                {!ticketError && tickets.length === 0 && <p className="p-4 text-sm text-stone-600">Tiket tampil di sini setelah Anda mendaftar melalui peramban ini.</p>}
+                {tickets.map((r) => (
                   <div key={r.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-mono text-stone-500">
-                        Antre {r.nomorAntre} · NIK {r.nikAnak.slice(0, 6)}••••{r.nikAnak.slice(-4)} · Tiket WA: {r.kodeTiketWa}
+                      <div className="technical-text text-stone-600">
+                        Antre {r.nomorAntre} · Tiket: {r.kodeTiketWa}
                       </div>
-                      <div className="font-semibold text-sm text-stone-900 mt-0.5">
-                        {r.namaAnak} ({r.usia} thn) — Wali: {r.namaWali}
+                      <div className="font-medium text-sm text-stone-900 mt-1">
+                        {r.namaAnak}
                       </div>
-                      <div className="text-xs text-stone-500">{r.asalGampong}</div>
+                      <div className="type-caption text-stone-600">{state.sunatWaves.find((wave) => wave.id === r.gelombangId)?.nama}</div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {r.statusBayar === 'Lunas' && (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#14532D]">
-                          <CheckCircle2 className="w-4 h-4" />
+                        <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[#14532D]">
+                          <CheckCircle2 className="w-4 h-4" strokeWidth={1.75} />
                           Lunas & Terjadwal
                         </span>
                       )}
                       {r.statusBayar === 'Menunggu Kuota' && (
-                        <span className="text-xs text-stone-500">Menunggu kuota minimal</span>
+                        <span className="text-sm text-stone-600">Menunggu kuota minimal</span>
                       )}
                       {r.statusBayar === 'Tagihan Keluar' && (
                         <div className="flex items-center gap-2">
@@ -419,17 +453,17 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
                             type="button"
                             disabled={busy}
                             onClick={() => handlePaySunat(r.id, 'QRIS')}
-                            className="px-3 py-1.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                            className="px-3 py-1.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
                           >
-                            Bayar QRIS Rp500rb
+                            Simulasi QRIS
                           </button>
                           <button
                             type="button"
                             disabled={busy}
                             onClick={() => handlePaySunat(r.id, 'Virtual Account')}
-                            className="px-3 py-1.5 text-xs font-semibold text-stone-700 border border-stone-300 rounded-lg hover:bg-stone-100 cursor-pointer"
+                            className="px-3 py-1.5 text-sm font-medium text-stone-700 border border-stone-300 rounded-lg hover:bg-stone-100 transition-colors cursor-pointer"
                           >
-                            VA
+                            Simulasi VA
                           </button>
                         </div>
                       )}
@@ -447,13 +481,13 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           <div className="lg:col-span-7 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1 p-1 bg-stone-200/70 rounded-lg">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-stone-200/70 rounded-lg">
                 {['Semua', 'Santri Dayah', 'SMA/MA', 'Mahasiswa S1', 'Tahfidz'].map((j) => (
                   <button
                     key={j}
                     type="button"
                     onClick={() => setJenjangFilter(j)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
+                    className={`px-3 py-1.5 text-sm font-medium rounded-md cursor-pointer whitespace-nowrap ${
                       jenjangFilter === j ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600'
                     }`}
                   >
@@ -464,7 +498,7 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
               <button
                 type="button"
                 onClick={() => setShowArchived((v) => !v)}
-                className="text-xs font-semibold text-stone-600 hover:text-stone-900 underline cursor-pointer"
+                className="text-sm font-medium text-stone-600 hover:text-stone-900 underline cursor-pointer"
               >
                 {showArchived ? 'Lihat Beasiswa Aktif' : 'Lihat Arsip Lewat Tenggat'}
               </button>
@@ -478,22 +512,22 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
               ) : (
                 activeScholarships.map((b) => (
                   <div key={b.id} className="bg-white border border-stone-200 rounded-xl p-5 space-y-3">
-                    <div className="text-xs text-stone-500 flex flex-wrap gap-2">
-                      <span className="font-semibold text-[#14532D]">{b.jenjang}</span>
-                      <span>·</span>
+                    <div className="type-caption text-stone-600 flex flex-wrap gap-2">
+                      <span className="font-medium text-[#14532D]">{b.jenjang}</span>
+                      <span aria-hidden="true">·</span>
                       <span>{b.penyelenggara}</span>
-                      <span>·</span>
-                      <span className="font-mono">Tenggat {formatTanggalId(b.tenggat)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="technical-text text-stone-600">Tenggat {formatTanggalId(b.tenggat)}</span>
                     </div>
-                    <h3 className="font-display text-xl font-semibold text-stone-900">{b.nama}</h3>
-                    <p className="text-xs text-stone-600 leading-relaxed">{b.deskripsi}</p>
-                    <div className="text-[11px] text-stone-500">Sumber resmi: {b.sumberResmi}</div>
+                    <h3 className="type-card-title text-stone-900">{b.nama}</h3>
+                    <p className="type-body-sm text-stone-600">{b.deskripsi}</p>
+                    <div className="type-caption text-stone-600">Sumber resmi: {b.sumberResmi}</div>
                     <div className="pt-2 flex flex-wrap items-center gap-3">
                       {!isPastDeadline(b.tenggat) && (
                         <button
                           type="button"
                           onClick={() => setSelectedBeasiswaId(b.id)}
-                          className="px-3.5 py-2 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                          className="px-4 py-2 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
                         >
                           Ajukan Pendampingan Berkas
                         </button>
@@ -502,9 +536,9 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
                         href={b.tautanResmi}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-stone-700 hover:underline"
+                        className="inline-flex items-center gap-1.5 text-sm font-medium text-stone-700 hover:underline"
                       >
-                        Portal Resmi <ExternalLink className="w-3.5 h-3.5" />
+                        Portal Resmi <ExternalLink className="w-4 h-4" strokeWidth={1.75} />
                       </a>
                     </div>
                   </div>
@@ -515,21 +549,27 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
 
           <div className="lg:col-span-5 space-y-6">
             <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-              <h2 className="font-display text-xl font-semibold text-stone-900">
+              <h2 className="type-modal-title text-stone-900">
                 Ajukan Pendampingan Berkas
               </h2>
               {bswMessage && (
-                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-900">
                   {bswMessage}
                 </div>
               )}
-              <form onSubmit={handleBeasiswaApply} className="space-y-3">
+              <form onSubmit={handleBeasiswaApply} className="space-y-3.5">
+                <AcehBaratGampongPicker
+                  idPrefix="warga-beasiswa"
+                  value={asalPelajar}
+                  onChange={setAsalPelajar}
+                  required
+                />
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Program Beasiswa</label>
+                  <label className="block type-label text-stone-700 mb-1">Program Beasiswa</label>
                   <select
                     value={selectedBeasiswaId}
                     onChange={(e) => setSelectedBeasiswaId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-[#FAF8F4] border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-[#FAF8F4] border border-stone-300 rounded-lg"
                   >
                     {state.scholarships
                       .filter((s) => !isPastDeadline(s.tenggat))
@@ -541,66 +581,35 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Nama Pelajar / Santri</label>
+                  <label className="block type-label text-stone-700 mb-1">Nama Pelajar / Santri</label>
                   <input
                     type="text"
                     required
                     value={namaPelajar}
                     onChange={(e) => setNamaPelajar(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Asal Gampong</label>
-                  <select
-                    value={asalPelajar}
-                    onChange={(e) => setAsalPelajar(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg"
-                  >
-                    {state.gampongs.map((g) => (
-                      <option key={g.id} value={g.nama}>
-                        {g.nama}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Nomor WhatsApp</label>
+                  <label className="block type-label text-stone-700 mb-1">Nomor WhatsApp</label>
                   <input
                     type="text"
                     required
                     value={waPelajar}
                     onChange={(e) => setWaPelajar(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg font-mono"
+                    className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg font-mono tabular-nums"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="w-full py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                  className="w-full py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
                 >
                   Kirim Permohonan Pendampingan
                 </button>
               </form>
             </div>
 
-            <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-3">
-              <h3 className="font-semibold text-sm text-stone-900">Status Pendampingan Berkas</h3>
-              <div className="divide-y divide-stone-100">
-                {state.scholarshipApplications.map((app) => (
-                  <div key={app.id} className="py-3 text-xs space-y-1">
-                    <div className="font-semibold text-stone-900">
-                      {app.namaPelajar} · {app.asalGampong}
-                    </div>
-                    <div className="text-stone-600">{app.beasiswaNama}</div>
-                    <div className="font-mono text-[#14532D]">
-                      Status: {app.statusBerkas} · Pendamping: {app.pendampingNama}
-                    </div>
-                    <div className="text-stone-500">{app.catatan}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
         </div>
       )}
@@ -611,15 +620,19 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
           <div className="lg:col-span-7 space-y-4">
             {state.humanisActivities.map((act) => (
               <div key={act.id} className="bg-white border border-stone-200 rounded-xl p-6 space-y-3">
-                <div className="text-xs text-stone-500">
-                  {act.status} · {formatTanggalId(act.tanggal)} · Didanai oleh {act.sponsorNama}
+                <div className="type-caption text-stone-600">
+                  {act.status} · <span className="technical-text">{formatTanggalId(act.tanggal)}</span> · Didanai oleh {act.sponsorNama}
                 </div>
-                <h2 className="font-display text-xl font-semibold text-stone-900">{act.judul}</h2>
-                <p className="text-xs text-stone-600 leading-relaxed">{act.deskripsi}</p>
-                <div className="text-xs font-mono text-stone-700 pt-2 border-t border-stone-100 flex flex-wrap gap-4">
+                <h2 className="type-card-title text-stone-900">{act.judul}</h2>
+                <p className="type-body-sm text-stone-600">{act.deskripsi}</p>
+                <div className="type-caption text-stone-700 pt-2.5 border-t border-stone-100 flex flex-wrap gap-4">
                   <span>Lokasi: {act.lokasi}</span>
                   <span>
-                    Terdaftar: {act.pendaftar.length} warga (Kuota relawan {act.kuotaRelawan}, penerima {act.kuotaPenerima})
+                    Terdaftar: <span className="technical-text font-medium">
+                      {(state.publicStats?.humanis[act.id]?.relawan ?? 0) + (state.publicStats?.humanis[act.id]?.penerima ?? 0)}
+                    </span> warga (Kuota relawan{' '}
+                    <span className="technical-text">{act.kuotaRelawan}</span>, penerima{' '}
+                    <span className="technical-text">{act.kuotaPenerima}</span>)
                   </span>
                 </div>
               </div>
@@ -627,24 +640,30 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
           </div>
 
           <div className="lg:col-span-5 bg-white border border-stone-200 rounded-xl p-6 space-y-4 h-fit">
-            <h2 className="font-display text-xl font-semibold text-stone-900">
+            <h2 className="type-modal-title text-stone-900">
               Daftar Relawan atau Penerima Manfaat
             </h2>
-            <p className="text-xs text-stone-600">
+            <p className="type-body-sm text-stone-600">
               Seluruh kegiatan humanis gampong didanai sponsor mitra tanpa penggalangan dana publik.
             </p>
             {humMessage && (
-              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+              <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-900">
                 {humMessage}
               </div>
             )}
-            <form onSubmit={handleHumanisJoin} className="space-y-3">
+            <form onSubmit={handleHumanisJoin} className="space-y-3.5">
+              <AcehBaratGampongPicker
+                idPrefix="warga-humanis"
+                value={humanisForm.asalGampong}
+                onChange={(val) => setHumanisForm((p) => ({ ...p, asalGampong: val }))}
+                required
+              />
               <div>
-                <label className="block text-xs font-medium text-stone-700 mb-1">Pilih Kegiatan</label>
+                <label className="block type-label text-stone-700 mb-1">Pilih Kegiatan</label>
                 <select
                   value={humanisForm.activityId}
                   onChange={(e) => setHumanisForm((p) => ({ ...p, activityId: e.target.value }))}
-                  className="w-full px-3 py-2 text-xs bg-[#FAF8F4] border border-stone-300 rounded-lg"
+                  className="w-full px-3 py-2 text-sm bg-[#FAF8F4] border border-stone-300 rounded-lg"
                 >
                   {state.humanisActivities
                     .filter((a) => a.status !== 'Selesai')
@@ -656,14 +675,14 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-stone-700 mb-1">Peran Pendaftaran</label>
+                <label className="block type-label text-stone-700 mb-1">Peran Pendaftaran</label>
                 <div className="grid grid-cols-2 gap-2">
                   {(['Relawan', 'Penerima'] as const).map((role) => (
                     <button
                       key={role}
                       type="button"
                       onClick={() => setHumanisForm((p) => ({ ...p, peran: role }))}
-                      className={`py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      className={`py-2 text-sm font-medium rounded-lg border cursor-pointer ${
                         humanisForm.peran === role
                           ? 'bg-[#14532D] text-white border-[#14532D]'
                           : 'bg-white text-stone-700 border-stone-300'
@@ -675,29 +694,29 @@ export function WargaPortal({ state, onStateUpdated }: WargaPortalProps) {
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-stone-700 mb-1">Nama Lengkap</label>
+                <label className="block type-label text-stone-700 mb-1">Nama Lengkap</label>
                 <input
                   type="text"
                   required
                   value={humanisForm.nama}
                   onChange={(e) => setHumanisForm((p) => ({ ...p, nama: e.target.value }))}
-                  className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg"
+                  className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-stone-700 mb-1">Nomor WhatsApp</label>
+                <label className="block type-label text-stone-700 mb-1">Nomor WhatsApp</label>
                 <input
                   type="text"
                   required
                   value={humanisForm.wa}
                   onChange={(e) => setHumanisForm((p) => ({ ...p, wa: e.target.value }))}
-                  className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg font-mono"
+                  className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg font-mono tabular-nums"
                 />
               </div>
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] cursor-pointer"
+                className="w-full py-2.5 text-sm font-medium text-white bg-[#14532D] rounded-lg hover:bg-[#0F3D24] transition-colors cursor-pointer"
               >
                 Kirim Pendaftaran
               </button>

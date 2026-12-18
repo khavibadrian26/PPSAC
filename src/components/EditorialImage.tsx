@@ -19,7 +19,7 @@ export function EditorialImage({ src, alt, className = '', fallbackTitle }: Edit
         aria-label={alt}
       >
         <ImageOff className="w-6 h-6 mb-2 opacity-50" strokeWidth={1.5} />
-        <span className="text-xs font-medium tracking-wide max-w-[20ch]">
+        <span className="type-caption font-medium max-w-[24ch]">
           {fallbackTitle || alt}
         </span>
       </div>
