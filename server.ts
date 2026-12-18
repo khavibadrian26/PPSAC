@@ -16,6 +16,7 @@ import type {
   LegalCategory,
   LegalSeverity,
   PlatformState,
+  PortalIdentity,
   PortalSession,
   SunatReceipt,
   SunatRegistration,
@@ -166,9 +167,24 @@ async function accountDirectory(): Promise<Map<string, StoredAccount>> {
     const demoPasscode = process.env.DEMO_PASSCODE?.trim() || process.env.ADMIN_PASSCODE?.trim();
     if (demoPasscode) {
       const demoHash = await hashPassword(demoPasscode);
-      accounts.set('admin', { username: 'admin', role: 'admin_induk', ...demoHash });
-      accounts.set('gampong', { username: 'gampong', role: 'keuchik', gampongId: 'gmp-1', ...demoHash });
-      accounts.set('mitra-hukum', { username: 'mitra-hukum', role: 'mitra_advokat', advokatId: 'adv-1', ...demoHash });
+      const demoAccounts: PortalIdentity[] = [
+        { username: 'admin', role: 'admin_induk' },
+        { username: 'program', role: 'admin_program' },
+        { username: 'gampong', role: 'keuchik', gampongId: 'gmp-1' },
+        { username: 'operator-suak-ribee', role: 'operator', gampongId: 'gmp-1' },
+        { username: 'keuchik-peunaga', role: 'keuchik', gampongId: 'gmp-2' },
+        { username: 'operator-peunaga', role: 'operator', gampongId: 'gmp-2' },
+        { username: 'keuchik-pasi-jambu', role: 'keuchik', gampongId: 'gmp-3' },
+        { username: 'operator-pasi-jambu', role: 'operator', gampongId: 'gmp-3' },
+        { username: 'keuchik-suak-timah', role: 'keuchik', gampongId: 'gmp-4' },
+        { username: 'operator-suak-timah', role: 'operator', gampongId: 'gmp-4' },
+        { username: 'mitra-hukum', role: 'mitra_advokat', advokatId: 'adv-1' },
+        { username: 'advokat-cut-putri', role: 'mitra_advokat', advokatId: 'adv-2' },
+        { username: 'advokat-rahmadani', role: 'mitra_advokat', advokatId: 'adv-3' },
+      ];
+      for (const account of demoAccounts) {
+        accounts.set(account.username, { ...account, ...demoHash });
+      }
     }
   }
   if (!DEMO_MODE && !accounts.has('admin')) {
